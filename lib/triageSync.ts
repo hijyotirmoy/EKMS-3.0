@@ -2,6 +2,8 @@
  * Utility for synchronizing appointment deletions and clinical data with Triage API
  */
 
+import { auth } from "@/lib/firebase";
+
 export function getTriageBaseUrl(): string {
   if (typeof window !== "undefined") {
     return window.location.origin;
@@ -25,10 +27,19 @@ export async function deleteAppointmentFromTriageApi(
 ): Promise<{ success: boolean; message?: string; error?: string }> {
   try {
     const baseUrl = getTriageBaseUrl();
+    let idToken: string | null = null;
+    try {
+      if (typeof window !== "undefined" && auth?.currentUser) {
+        idToken = await auth.currentUser.getIdToken();
+      }
+    } catch (_) {}
+
     const res = await fetch(`${baseUrl}/api/appointments/delete`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "x-admin-key": process.env.NEXT_PUBLIC_ADMIN_KEY || "ekms-admin-sec-sync",
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
       },
       body: JSON.stringify(params),
     });

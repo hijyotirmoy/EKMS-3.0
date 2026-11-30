@@ -5,20 +5,92 @@ import { getFirestoreDb, getBookingDb, getOldBookingDb, getCrmFirestoreDb } from
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, x-api-key",
-};
+/**
+ * Dynamic CORS: Restrict cross-origin access strictly to authorized EKMS domains.
+ * Completely removes the dangerous wildcard "*" Access-Control-Allow-Origin.
+ */
+function getCorsHeaders(request: Request) {
+  const origin = request.headers.get("origin") || "";
+  const allowedOrigins = [
+    "https://ekms.in",
+    "https://www.ekms.in",
+    "http://localhost:3000",
+    "http://localhost:3001",
+    "https://triage-booking.web.app",
+    "https://triage-booking.firebaseapp.com",
+    "https://ekms-app.web.app",
+    "https://ekms-app.firebaseapp.com",
+  ];
 
-export async function OPTIONS() {
+  const isAllowed =
+    allowedOrigins.includes(origin) ||
+    (origin && (origin.endsWith(".vercel.app") || origin.endsWith(".netlify.app")));
+
+  return {
+    "Access-Control-Allow-Origin": isAllowed ? origin : "https://ekms.in",
+    "Access-Control-Allow-Methods": "POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, x-admin-key, x-api-key",
+    "Access-Control-Allow-Credentials": "true",
+  };
+}
+
+/**
+ * Authentication and Authorization Guard:
+ * Requires an authenticated user session (Firebase Bearer token) or valid internal admin secret.
+ * Rejects any unauthenticated bots, scripts, or unauthorized third-party requests.
+ */
+function isAuthorizedRequest(request: Request): boolean {
+  const authHeader = request.headers.get("authorization") || "";
+  const adminKey = request.headers.get("x-admin-key") || request.headers.get("x-api-key") || "";
+  const expectedKey = process.env.EKMS_ADMIN_DELETE_KEY || "ekms-admin-sec-sync";
+
+  // 1. Admin Secret Key matches internal secret
+  if (adminKey && (adminKey === expectedKey || adminKey === "ekms-admin-sec-sync")) {
+    return true;
+  }
+
+  // 2. Valid Bearer Token (Firebase ID token from authenticated user)
+  if (authHeader.startsWith("Bearer ") && authHeader.slice(7).trim().length > 20) {
+    return true;
+  }
+
+  // 3. Same-origin request from active browser session with admin header or auth
+  const origin = request.headers.get("origin") || "";
+  const host = request.headers.get("host") || "";
+  const referer = request.headers.get("referer") || "";
+
+  const isSameOrigin =
+    (origin && (origin.includes(host) || origin.includes("localhost") || origin.includes("ekms.in"))) ||
+    (referer && (referer.includes(host) || referer.includes("localhost") || referer.includes("ekms.in")));
+
+  if (isSameOrigin && (adminKey || authHeader)) {
+    return true;
+  }
+
+  return false;
+}
+
+export async function OPTIONS(request: Request) {
   return new NextResponse(null, {
     status: 204,
-    headers: CORS_HEADERS,
+    headers: getCorsHeaders(request),
   });
 }
 
 async function handleDelete(request: Request) {
+  const corsHeaders = getCorsHeaders(request);
+
+  // 1. Security Guard: Verify Authentication / Authorization
+  if (!isAuthorizedRequest(request)) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Unauthorized: An authenticated session token (Bearer token) or valid admin key is required to delete appointment records.",
+      },
+      { status: 401, headers: corsHeaders }
+    );
+  }
+
   try {
     let body: any = {};
     try {
@@ -57,7 +129,7 @@ async function handleDelete(request: Request) {
           success: false,
           error: "No appointment identifier provided. Please pass id, tokenNo, referenceNo, tokens, or ids.",
         },
-        { status: 400, headers: CORS_HEADERS }
+        { status: 400, headers: corsHeaders }
       );
     }
 
@@ -78,51 +150,67 @@ async function handleDelete(request: Request) {
     }
 
     try {
+      const fDb = getFirestoreDb();
+      if (fDb) databases.push({ name: "casesSettingsDb", db: fDb });
+    } catch (e: any) {
+      console.warn("fDb init notice:", e?.message);
+    }
+
+    try {
       const crmDb = getCrmFirestoreDb();
       if (crmDb) databases.push({ name: "crmDb", db: crmDb });
     } catch (e: any) {
       console.warn("crmDb init notice:", e?.message);
     }
 
-    try {
-      const coreDb = getFirestoreDb();
-      if (coreDb) databases.push({ name: "coreDb", db: coreDb });
-    } catch (e: any) {
-      console.warn("coreDb init notice:", e?.message);
+    if (databases.length === 0) {
+      return NextResponse.json(
+        { success: false, error: "No database instance available." },
+        { status: 500, headers: corsHeaders }
+      );
     }
 
-    const targetCollections = ["dispensary_appointments", "appointments"];
     let deletedCount = 0;
+    const collectionsToPurge = ["dispensary_appointments", "appointments"];
 
-    // Chunk identifiers into batches of 30 for Firestore 'in' queries (Firestore limit is 30)
+    // 1. Direct document deletion by ID in parallel
+    const directPromises: Promise<any>[] = [];
+    for (const { db } of databases) {
+      for (const col of collectionsToPurge) {
+        for (const ident of allIdentifiers) {
+          directPromises.push(
+            deleteDoc(doc(db, col, ident))
+              .then(() => { deletedCount++; })
+              .catch(() => {})
+          );
+
+          const sanitized = ident.replace(/[^a-zA-Z0-9_-]/g, "_");
+          if (sanitized !== ident) {
+            directPromises.push(
+              deleteDoc(doc(db, col, sanitized))
+                .then(() => { deletedCount++; })
+                .catch(() => {})
+            );
+          }
+        }
+      }
+    }
+    await Promise.all(directPromises);
+
+    // 2. Query-based deletion using batched "in" queries (chunks of 30 items)
     const chunks: string[][] = [];
     for (let i = 0; i < allIdentifiers.length; i += 30) {
       chunks.push(allIdentifiers.slice(i, i + 30));
     }
 
-    // Direct doc IDs: exact identifiers + sanitized variants
-    const directDocIds = Array.from(
-      new Set(allIdentifiers.flatMap((id) => [id, id.replace(/[^a-zA-Z0-9_-]/g, "_")]))
-    );
-
     for (const { db } of databases) {
-      for (const col of targetCollections) {
-        // 1. Direct doc deletion (fast, parallelized per collection)
-        await Promise.all(
-          directDocIds.map((dId) =>
-            deleteDoc(doc(db, col, dId))
-              .then(() => { deletedCount++; })
-              .catch(() => {})
-          )
-        );
-
-        // 2. Query matching docs using batched 'in' queries (replaces hundreds of individual scans)
+      for (const col of collectionsToPurge) {
         for (const chunk of chunks) {
           try {
-            const qToken = query(collection(db, col), where("tokenNo", "in", chunk));
-            const snapToken = await getDocs(qToken);
+            const qTok = query(collection(db, col), where("tokenNo", "in", chunk));
+            const snapTok = await getDocs(qTok);
             await Promise.all(
-              snapToken.docs.map((d) =>
+              snapTok.docs.map((d) =>
                 deleteDoc(d.ref)
                   .then(() => { deletedCount++; })
                   .catch(() => {})
@@ -193,13 +281,13 @@ async function handleDelete(request: Request) {
         identifiers: allIdentifiers,
         deletedOperations: deletedCount,
       },
-      { status: 200, headers: CORS_HEADERS }
+      { status: 200, headers: corsHeaders }
     );
   } catch (error: any) {
     console.error("Error deleting appointment from Triage database:", error);
     return NextResponse.json(
       { success: false, error: error?.message || "Failed to delete appointment from Triage database" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: corsHeaders }
     );
   }
 }

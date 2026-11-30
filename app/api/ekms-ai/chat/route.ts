@@ -1,11 +1,35 @@
 import { NextResponse } from "next/server";
 import { processDoctorConsultationTurn, buildLocalDoctorConsultationFallback } from "@/lib/doctorChatEngine";
 import { getFacilities, getCachedFacilities } from "@/lib/triageDb";
+import { checkRateLimit, getClientIp } from "@/lib/rateLimiter";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export async function POST(request: Request) {
+  // 1. Sliding Window Rate Limiting: Max 30 requests per minute per IP
+  const clientIp = getClientIp(request);
+  const rateLimitResult = checkRateLimit(clientIp, { max: 30, windowMs: 60000 });
+
+  if (!rateLimitResult.allowed) {
+    const retrySeconds = Math.ceil(rateLimitResult.resetMs / 1000) || 10;
+    return NextResponse.json(
+      {
+        error: "Too many triage requests (limit: 30 requests per minute). Please wait a few seconds before trying again.",
+        rateLimited: true,
+        retryAfter: retrySeconds,
+      },
+      {
+        status: 429,
+        headers: {
+          "Retry-After": String(retrySeconds),
+          "X-RateLimit-Limit": "30",
+          "X-RateLimit-Remaining": "0",
+        },
+      }
+    );
+  }
+
   let inputPrompt = "";
   let history: any[] = [];
   let state: any = {};
@@ -16,6 +40,11 @@ export async function POST(request: Request) {
 
     if (!inputPrompt || typeof inputPrompt !== "string" || inputPrompt.trim().length === 0) {
       return NextResponse.json({ error: "Prompt is required" }, { status: 400 });
+    }
+
+    // 2. Input Size Safety Cap: Truncate messages exceeding 2,500 characters
+    if (inputPrompt.length > 2500) {
+      inputPrompt = inputPrompt.substring(0, 2500);
     }
 
     history = body.history || [];
@@ -36,6 +65,62 @@ export async function POST(request: Request) {
       ...currentClinicalState,
       facilities,
     };
+
+    // 3. Emergency AI Kill Switch: Instantly fallback to local deterministic triage without external API calls
+    const isKillSwitchActive =
+      process.env.AI_KILL_SWITCH === "true" ||
+      process.env.DISABLE_EKMS_AI === "true";
+
+    if (isKillSwitchActive) {
+      const fallback: any = buildLocalDoctorConsultationFallback(inputPrompt, history, state);
+      return NextResponse.json({
+        probingQuestion: fallback.probingQuestion,
+        agentScript: fallback.probingQuestion,
+        answer: fallback.probingQuestion,
+        options: fallback.suggestedAnswers,
+        suggestedAnswers: fallback.suggestedAnswers,
+        isSystemInbuiltFallback: true,
+        apiLimitReached: false,
+        killSwitchActive: true,
+        suspectedCondition: fallback.suspectedCondition,
+        severity: fallback.severity,
+        severityScore: fallback.severity === "High" ? 9 : 5,
+        duration: fallback.duration || "Reported today",
+        comorbidity: fallback.comorbidity || fallback.comorbidities || "None reported",
+        comorbidities: fallback.comorbidities || fallback.comorbidity || "None reported",
+        allergies: fallback.allergies || "None",
+        medication: fallback.medication || fallback.medications || "None",
+        medications: fallback.medications || fallback.medication || "None",
+        redFlagsDetected: fallback.redFlagsDetected || [],
+        referralDestination: fallback.referralDestination,
+        referralReason: fallback.referralReason,
+        isPsychiatric: fallback.isPsychiatric,
+        is_dual_protocol: fallback.is_dual_protocol || false,
+        call_referral_secondary: fallback.call_referral_secondary || null,
+        clinicalSummary: fallback.clinicalSummary || "Clinical consultation in progress.",
+        isReadyForSummary: fallback.isReadyForSummary || false,
+        isReferralReady: fallback.isReferralReady || fallback.isReadyForSummary || false,
+        initialChiefComplaint: fallback.initialChiefComplaint || state.initialChiefComplaint || null,
+        detectedLocation: fallback.detectedLocation || null,
+        nearestFacility: fallback.nearestFacility || null,
+        triageSummary: {
+          symptom: state.symptom || fallback.suspectedCondition,
+          condition: fallback.suspectedCondition,
+          initialChiefComplaint: fallback.initialChiefComplaint || state.initialChiefComplaint || null,
+          severity: fallback.severity,
+          duration: fallback.duration || "Reported today",
+          comorbidity: fallback.comorbidity || fallback.comorbidities || "None reported",
+          allergies: fallback.allergies || "None",
+          medication: fallback.medication || fallback.medications || "None",
+          associated: fallback.redFlagsDetected || [],
+          referralDestination: fallback.referralDestination,
+          isPsychiatric: fallback.isPsychiatric,
+          detectedLocation: fallback.detectedLocation || null,
+          facility: fallback.nearestFacility || null,
+        },
+        decision: { condition: fallback.suspectedCondition },
+      });
+    }
 
     const doctorResult: any = await (processDoctorConsultationTurn as any)({
       message: inputPrompt,
@@ -90,6 +175,11 @@ export async function POST(request: Request) {
         facility: doctorResult.nearestFacility || null,
       },
       decision: { condition: doctorResult.suspectedCondition },
+    }, {
+      headers: {
+        "X-RateLimit-Limit": "30",
+        "X-RateLimit-Remaining": String(rateLimitResult.remaining),
+      },
     });
   } catch (err: any) {
     console.error("Doctor Chat API error:", err);

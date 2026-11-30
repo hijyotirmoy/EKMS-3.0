@@ -234,7 +234,10 @@ export async function DELETE(
         const triageUrl = getTriageBaseUrl();
         await fetch(`${triageUrl}/api/appointments/delete`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-admin-key": process.env.EKMS_ADMIN_DELETE_KEY || "ekms-admin-sec-sync",
+          },
           body: JSON.stringify({
             id: params.id,
             tokenNo: (target.data as any)?.tokenNo,

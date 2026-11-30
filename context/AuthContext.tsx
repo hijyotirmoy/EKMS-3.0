@@ -77,6 +77,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const syncAuthRoleCookie = (role?: string | null) => {
+    if (typeof document === "undefined") return;
+    try {
+      if (role === "Admin" || role === "Master Admin") {
+        document.cookie = `ekms_role=${encodeURIComponent(role)}; path=/; max-age=604800; SameSite=Lax`;
+      } else {
+        document.cookie = "ekms_role=; path=/; max-age=0; SameSite=Lax";
+      }
+    } catch (_) {}
+  };
+
   const refreshProfile = async () => {
     if (user) {
       await fetchUserProfile(user);
@@ -149,6 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 localStorage.setItem("ekms_auth_agent", JSON.stringify(activeAgentData));
                 localStorage.setItem("crm_user_profile", JSON.stringify(profileData));
               } catch (e) {}
+              syncAuthRoleCookie(profileData.role);
             }
 
             setLoading(false);
@@ -165,6 +177,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           unsubProfile = null;
         }
         setUserProfile(null);
+        syncAuthRoleCookie(null);
         if (typeof window !== "undefined") {
           try {
             localStorage.removeItem("ekms_active_agent");
@@ -536,6 +549,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new Error("Account Deactivated: This dispensary account has been deactivated. Please contact an administrator.");
     }
 
+    syncAuthRoleCookie(actualRole);
+
     // Record login session ONLY when user logs in via the login window/form & reset failed counter
     try {
       const d = new Date();
@@ -640,6 +655,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.error("Logout recording error:", e);
     }
     await fbSignOut(auth);
+    syncAuthRoleCookie(null);
     setUser(null);
     setUserProfile(null);
     if (typeof window !== "undefined") {

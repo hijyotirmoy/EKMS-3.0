@@ -7,7 +7,7 @@ import { UserRole } from "@/lib/types";
 import { Users, Headphones, Briefcase, ShieldAlert, Lock, X, ChevronRight, AlertCircle, Building2, Eye, EyeOff } from "lucide-react";
 
 export default function LoginModal() {
-  const { showLoginModal, closeLoginModal, loginWithRole } = useAuth();
+  const { showLoginModal, openLoginModal, closeLoginModal, loginWithRole } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -17,6 +17,18 @@ export default function LoginModal() {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Automatically show modal if redirected from server middleware with ?auth=admin_required
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("auth") === "admin_required") {
+        openLoginModal();
+        setSelectedRole("Admin");
+        setErrorMsg("Admin access required. Please sign in with an authorized account.");
+      }
+    }
+  }, [openLoginModal]);
 
   const handleClose = () => {
     closeLoginModal();
