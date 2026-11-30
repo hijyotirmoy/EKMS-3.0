@@ -94,68 +94,64 @@ async function handleDelete(request: Request) {
     const targetCollections = ["dispensary_appointments", "appointments"];
     let deletedCount = 0;
 
-    for (const ident of allIdentifiers) {
-      const sanitized = ident.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const docIds = Array.from(new Set([ident, sanitized]));
+    // Chunk identifiers into batches of 30 for Firestore 'in' queries (Firestore limit is 30)
+    const chunks: string[][] = [];
+    for (let i = 0; i < allIdentifiers.length; i += 30) {
+      chunks.push(allIdentifiers.slice(i, i + 30));
+    }
 
-      for (const { db } of databases) {
-        for (const col of targetCollections) {
-          // 1. Direct doc deletion
-          for (const dId of docIds) {
-            try {
-              await deleteDoc(doc(db, col, dId));
-              deletedCount++;
-            } catch (err) {
-              // Ignore non-existent document errors
-            }
-          }
+    // Direct doc IDs: exact identifiers + sanitized variants
+    const directDocIds = Array.from(
+      new Set(allIdentifiers.flatMap((id) => [id, id.replace(/[^a-zA-Z0-9_-]/g, "_")]))
+    );
 
-          // 2. Query by tokenNo
+    for (const { db } of databases) {
+      for (const col of targetCollections) {
+        // 1. Direct doc deletion (fast, parallelized per collection)
+        await Promise.all(
+          directDocIds.map((dId) =>
+            deleteDoc(doc(db, col, dId))
+              .then(() => { deletedCount++; })
+              .catch(() => {})
+          )
+        );
+
+        // 2. Query matching docs using batched 'in' queries (replaces hundreds of individual scans)
+        for (const chunk of chunks) {
           try {
-            const qToken = query(collection(db, col), where("tokenNo", "==", ident));
+            const qToken = query(collection(db, col), where("tokenNo", "in", chunk));
             const snapToken = await getDocs(qToken);
-            for (const d of snapToken.docs) {
-              try {
-                await deleteDoc(d.ref);
-                deletedCount++;
-              } catch (e) {}
-            }
+            await Promise.all(
+              snapToken.docs.map((d) =>
+                deleteDoc(d.ref)
+                  .then(() => { deletedCount++; })
+                  .catch(() => {})
+              )
+            );
           } catch (e) {}
 
-          // 3. Query by referenceNo
           try {
-            const qRef = query(collection(db, col), where("referenceNo", "==", ident));
+            const qRef = query(collection(db, col), where("referenceNo", "in", chunk));
             const snapRef = await getDocs(qRef);
-            for (const d of snapRef.docs) {
-              try {
-                await deleteDoc(d.ref);
-                deletedCount++;
-              } catch (e) {}
-            }
-          } catch (e) {}
-
-          // 4. Query by id property if stored inside doc
-          try {
-            const qId = query(collection(db, col), where("id", "==", ident));
-            const snapId = await getDocs(qId);
-            for (const d of snapId.docs) {
-              try {
-                await deleteDoc(d.ref);
-                deletedCount++;
-              } catch (e) {}
-            }
+            await Promise.all(
+              snapRef.docs.map((d) =>
+                deleteDoc(d.ref)
+                  .then(() => { deletedCount++; })
+                  .catch(() => {})
+              )
+            );
           } catch (e) {}
         }
       }
     }
 
-    // 5. Update system_sync/deletions and tombstone collection across all databases
+    // 3. Update system_sync/deletions and tombstone collection across all databases
     // This instantly notifies all connected agent clients in real-time across devices!
     for (const { db } of databases) {
       try {
         const syncDocRef = doc(db, "system_sync", "deletions");
         const currentSnap = await getDoc(syncDocRef).catch(() => null);
-        let existingKeys = [];
+        let existingKeys: string[] = [];
         if (currentSnap && currentSnap.exists()) {
           const d = currentSnap.data();
           existingKeys = Array.isArray(d.keys) ? d.keys : [];
@@ -171,18 +167,20 @@ async function handleDelete(request: Request) {
           { merge: true }
         );
 
-        // Also record individual tombstone records
-        for (const ident of allIdentifiers) {
-          const sanitized = ident.replace(/[^a-zA-Z0-9_-]/g, "_");
-          await setDoc(
-            doc(db, "deleted_appointments", sanitized),
-            {
-              identifier: ident,
-              deletedAt: Date.now(),
-            },
-            { merge: true }
-          ).catch(() => {});
-        }
+        // Record individual tombstone records in parallel
+        await Promise.all(
+          allIdentifiers.map((ident) => {
+            const sanitized = ident.replace(/[^a-zA-Z0-9_-]/g, "_");
+            return setDoc(
+              doc(db, "deleted_appointments", sanitized),
+              {
+                identifier: ident,
+                deletedAt: Date.now(),
+              },
+              { merge: true }
+            ).catch(() => {});
+          })
+        );
       } catch (syncErr: any) {
         console.warn("Notice updating system_sync/deletions:", syncErr?.message || syncErr);
       }

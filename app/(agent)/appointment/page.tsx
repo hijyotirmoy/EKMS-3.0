@@ -382,6 +382,24 @@ function markAppointmentDeleted(identifiers: any = []) {
   } catch (_) {}
 }
 
+function unmarkAppointmentDeleted(identifiers: any = []) {
+  const ids = Array.isArray(identifiers) ? identifiers : [identifiers];
+  ids.filter(Boolean).forEach((ident) => {
+    const s = String(ident).trim();
+    if (s) {
+      deletedAppointmentKeys.delete(s);
+      deletedAppointmentKeys.delete(s.toUpperCase());
+    }
+  });
+  try {
+    if (typeof window !== "undefined") {
+      const serialized = JSON.stringify(Array.from(deletedAppointmentKeys));
+      localStorage.setItem("ekms_deleted_app_keys", serialized);
+      sessionStorage.setItem("ekms_deleted_app_keys", serialized);
+    }
+  } catch (_) {}
+}
+
 function reconcileWithLiveSnapshot(currentList: any[] = [], liveList: any[] = [], source: string = "live") {
   const map = new Map();
 
@@ -398,15 +416,32 @@ function reconcileWithLiveSnapshot(currentList: any[] = [], liveList: any[] = []
     if (idKey.startsWith("ESIC-")) idKey = idKey.replace(/^ESIC-/i, "ESI-");
     if (tokKey.startsWith("ESIC-")) tokKey = tokKey.replace(/^ESIC-/i, "ESI-");
 
-    if (
-      !key ||
-      pName.includes("anonymous") ||
+    if (!key || pName.includes("anonymous")) {
+      return;
+    }
+
+    const isDeletedInCache =
       deletedAppointmentKeys.has(key) ||
       deletedAppointmentKeys.has(key.toUpperCase()) ||
       (idKey && (deletedAppointmentKeys.has(idKey) || deletedAppointmentKeys.has(idKey.toUpperCase()))) ||
-      (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())))
-    ) {
-      return;
+      (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())));
+
+    if (isDeletedInCache) {
+      const activeStatus = String(item.status || "").toLowerCase();
+      const hasClinicalActivity =
+        item.receptionCheckedInAt ||
+        item.visitedAt ||
+        item.doctorConsultedAt ||
+        activeStatus === "with_doctor" ||
+        activeStatus === "completed" ||
+        activeStatus === "visited" ||
+        activeStatus === "scheduled";
+
+      if (hasClinicalActivity && activeStatus !== "cancelled") {
+        unmarkAppointmentDeleted([key, idKey, tokKey]);
+      } else {
+        return;
+      }
     }
     const itemCopy = { ...item };
     if (itemCopy.tokenNo && String(itemCopy.tokenNo).startsWith("ESIC-")) {
@@ -452,15 +487,32 @@ function reconcileWithLiveSnapshot(currentList: any[] = [], liveList: any[] = []
     if (idKey.startsWith("ESIC-")) idKey = idKey.replace(/^ESIC-/i, "ESI-");
     if (tokKey.startsWith("ESIC-")) tokKey = tokKey.replace(/^ESIC-/i, "ESI-");
 
-    if (
-      !key ||
-      pName.includes("anonymous") ||
+    if (!key || pName.includes("anonymous")) {
+      return;
+    }
+
+    const isDeletedInCache =
       deletedAppointmentKeys.has(key) ||
       deletedAppointmentKeys.has(key.toUpperCase()) ||
       (idKey && (deletedAppointmentKeys.has(idKey) || deletedAppointmentKeys.has(idKey.toUpperCase()))) ||
-      (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())))
-    ) {
-      return;
+      (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())));
+
+    if (isDeletedInCache) {
+      const activeStatus = String(prev.status || "").toLowerCase();
+      const hasClinicalActivity =
+        prev.receptionCheckedInAt ||
+        prev.visitedAt ||
+        prev.doctorConsultedAt ||
+        activeStatus === "with_doctor" ||
+        activeStatus === "completed" ||
+        activeStatus === "visited" ||
+        activeStatus === "scheduled";
+
+      if (hasClinicalActivity && activeStatus !== "cancelled") {
+        unmarkAppointmentDeleted([key, idKey, tokKey]);
+      } else {
+        return;
+      }
     }
 
     if (map.has(key)) {
@@ -924,12 +976,32 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         snap.forEach((d) => {
           const data = d.data();
           const key = data.tokenNo || data.referenceNo || d.id;
-          if (
-            !deletedAppointmentKeys.has(String(key).trim()) &&
-            !deletedAppointmentKeys.has(String(d.id).trim())
-          ) {
-            list.push({ id: d.id, ...data });
+          const keyStr = String(key || "").trim();
+          const idStr = String(d.id || "").trim();
+          const isDeletedInCache =
+            deletedAppointmentKeys.has(keyStr) ||
+            deletedAppointmentKeys.has(keyStr.toUpperCase()) ||
+            deletedAppointmentKeys.has(idStr) ||
+            deletedAppointmentKeys.has(idStr.toUpperCase());
+
+          if (isDeletedInCache) {
+            const activeStatus = String(data.status || "").toLowerCase();
+            const hasClinicalActivity =
+              data.receptionCheckedInAt ||
+              data.visitedAt ||
+              data.doctorConsultedAt ||
+              activeStatus === "with_doctor" ||
+              activeStatus === "completed" ||
+              activeStatus === "visited" ||
+              activeStatus === "scheduled";
+
+            if (hasClinicalActivity && activeStatus !== "cancelled") {
+              unmarkAppointmentDeleted([keyStr, idStr]);
+            } else {
+              return;
+            }
           }
+          list.push({ id: d.id, ...data });
         });
         setAppointments((prev) => {
           const reconciled = reconcileWithLiveSnapshot(prev, list, "bookingDb");
@@ -1034,12 +1106,36 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
               ...(Array.isArray(d.keys) ? d.keys : []),
               ...(Array.isArray(d.latestDeleted) ? d.latestDeleted : []),
             ];
-            const keys = rawKeys
-              .map((k) => String(k).trim())
-              .filter((k) => Boolean(k) && !/^CA\d+/i.test(k));
+            const serverKeys = new Set(
+              rawKeys
+                .map((k) => String(k).trim())
+                .filter((k) => Boolean(k) && !/^CA\d+/i.test(k))
+            );
 
-            if (keys.length > 0) {
-              markAppointmentDeleted(keys);
+            // Prune stale tombstones from local cache if server no longer lists them as deleted
+            deletedAppointmentKeys.forEach((localKey) => {
+              const upper = localKey.toUpperCase();
+              let existsOnServer = false;
+              for (const sk of serverKeys) {
+                if (sk === localKey || sk.toUpperCase() === upper) {
+                  existsOnServer = true;
+                  break;
+                }
+              }
+              if (!existsOnServer) {
+                deletedAppointmentKeys.delete(localKey);
+              }
+            });
+            try {
+              if (typeof window !== "undefined") {
+                const serialized = JSON.stringify(Array.from(deletedAppointmentKeys));
+                localStorage.setItem("ekms_deleted_app_keys", serialized);
+                sessionStorage.setItem("ekms_deleted_app_keys", serialized);
+              }
+            } catch (_) {}
+
+            if (serverKeys.size > 0) {
+              markAppointmentDeleted(Array.from(serverKeys));
               setAppointments((prev) => {
                 const filtered = prev.filter((a) => {
                   const id = String(a.id || "").trim();
@@ -1085,14 +1181,31 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
               const data = d.data();
               const key = String(data.tokenNo || data.referenceNo || d.id || "").trim();
               const idStr = String(d.id || "").trim();
-              if (
-                !deletedAppointmentKeys.has(key) &&
-                !deletedAppointmentKeys.has(key.toUpperCase()) &&
-                !deletedAppointmentKeys.has(idStr) &&
-                !deletedAppointmentKeys.has(idStr.toUpperCase())
-              ) {
-                list.push({ id: d.id, ...data });
+
+              const isDeletedInCache =
+                deletedAppointmentKeys.has(key) ||
+                deletedAppointmentKeys.has(key.toUpperCase()) ||
+                (idStr && (deletedAppointmentKeys.has(idStr) || deletedAppointmentKeys.has(idStr.toUpperCase())));
+
+              if (isDeletedInCache) {
+                const activeStatus = String(data.status || "").toLowerCase();
+                const hasClinicalActivity =
+                  data.receptionCheckedInAt ||
+                  data.visitedAt ||
+                  data.doctorConsultedAt ||
+                  activeStatus === "with_doctor" ||
+                  activeStatus === "completed" ||
+                  activeStatus === "visited" ||
+                  activeStatus === "scheduled";
+
+                if (hasClinicalActivity && activeStatus !== "cancelled") {
+                  unmarkAppointmentDeleted([key, idStr]);
+                } else {
+                  return;
+                }
               }
+
+              list.push({ id: d.id, ...data });
             });
             setAppointments((prev) => {
               const reconciled = reconcileWithLiveSnapshot(prev, list, "bookingDb");

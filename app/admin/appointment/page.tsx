@@ -109,6 +109,24 @@ function markAppointmentDeleted(identifiers: any = []) {
   } catch (_) {}
 }
 
+function unmarkAppointmentDeleted(identifiers: any = []) {
+  const ids = Array.isArray(identifiers) ? identifiers : [identifiers];
+  ids.filter(Boolean).forEach((ident) => {
+    const s = String(ident).trim();
+    if (s) {
+      deletedAppointmentKeys.delete(s);
+      deletedAppointmentKeys.delete(s.toUpperCase());
+    }
+  });
+  try {
+    if (typeof window !== "undefined") {
+      const serialized = JSON.stringify(Array.from(deletedAppointmentKeys));
+      localStorage.setItem("ekms_deleted_app_keys", serialized);
+      sessionStorage.setItem("ekms_deleted_app_keys", serialized);
+    }
+  } catch (_) {}
+}
+
 function normalizeDispensaryName(str: string): string {
   if (!str) return "";
   return str
@@ -274,12 +292,36 @@ export default function AdminManageAppointmentPage() {
               ...(Array.isArray(d.keys) ? d.keys : []),
               ...(Array.isArray(d.latestDeleted) ? d.latestDeleted : []),
             ];
-            const keys = rawKeys
-              .map((k) => String(k).trim())
-              .filter((k) => Boolean(k) && !/^CA\d+/i.test(k));
+            const serverKeys = new Set(
+              rawKeys
+                .map((k) => String(k).trim())
+                .filter((k) => Boolean(k) && !/^CA\d+/i.test(k))
+            );
 
-            if (keys.length > 0) {
-              markAppointmentDeleted(keys);
+            // Prune stale tombstones from local set if server no longer lists them as deleted
+            deletedAppointmentKeys.forEach((localKey) => {
+              const upper = localKey.toUpperCase();
+              let existsOnServer = false;
+              for (const sk of serverKeys) {
+                if (sk === localKey || sk.toUpperCase() === upper) {
+                  existsOnServer = true;
+                  break;
+                }
+              }
+              if (!existsOnServer) {
+                deletedAppointmentKeys.delete(localKey);
+              }
+            });
+            try {
+              if (typeof window !== "undefined") {
+                const serialized = JSON.stringify(Array.from(deletedAppointmentKeys));
+                localStorage.setItem("ekms_deleted_app_keys", serialized);
+                sessionStorage.setItem("ekms_deleted_app_keys", serialized);
+              }
+            } catch (_) {}
+
+            if (serverKeys.size > 0) {
+              markAppointmentDeleted(Array.from(serverKeys));
               setAppointments((prev) => {
                 const filtered = prev.filter((a) => {
                   const id = String(a.id || "").trim();
@@ -322,15 +364,32 @@ export default function AdminManageAppointmentPage() {
             if (idKey.startsWith("ESIC-")) idKey = idKey.replace(/^ESIC-/i, "ESI-");
             if (tokKey.startsWith("ESIC-")) tokKey = tokKey.replace(/^ESIC-/i, "ESI-");
 
-            if (
-              !key ||
-              pName.includes("anonymous") ||
+            if (!key || pName.includes("anonymous")) {
+              return;
+            }
+
+            const isDeletedInCache =
               deletedAppointmentKeys.has(key) ||
               deletedAppointmentKeys.has(key.toUpperCase()) ||
               (idKey && (deletedAppointmentKeys.has(idKey) || deletedAppointmentKeys.has(idKey.toUpperCase()))) ||
-              (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())))
-            ) {
-              return;
+              (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())));
+
+            if (isDeletedInCache) {
+              const activeStatus = String(data.status || "").toLowerCase();
+              const hasClinicalActivity =
+                data.receptionCheckedInAt ||
+                data.visitedAt ||
+                data.doctorConsultedAt ||
+                activeStatus === "with_doctor" ||
+                activeStatus === "completed" ||
+                activeStatus === "visited" ||
+                activeStatus === "scheduled";
+
+              if (hasClinicalActivity && activeStatus !== "cancelled") {
+                unmarkAppointmentDeleted([key, idKey, tokKey]);
+              } else {
+                return;
+              }
             }
 
             list.push({
@@ -485,15 +544,30 @@ export default function AdminManageAppointmentPage() {
       if (idKey.startsWith("ESIC-")) idKey = idKey.replace(/^ESIC-/i, "ESI-");
       if (tokKey.startsWith("ESIC-")) tokKey = tokKey.replace(/^ESIC-/i, "ESI-");
 
-      if (
-        !key ||
-        pName.includes("anonymous") ||
+      if (!key || pName.includes("anonymous")) {
+        return false;
+      }
+
+      const isDeletedInCache =
         deletedAppointmentKeys.has(key) ||
         deletedAppointmentKeys.has(key.toUpperCase()) ||
         (idKey && (deletedAppointmentKeys.has(idKey) || deletedAppointmentKeys.has(idKey.toUpperCase()))) ||
-        (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())))
-      ) {
-        return false;
+        (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())));
+
+      if (isDeletedInCache) {
+        const activeStatus = String(app.status || "").toLowerCase();
+        const hasClinicalActivity =
+          app.receptionCheckedInAt ||
+          app.visitedAt ||
+          app.doctorConsultedAt ||
+          activeStatus === "with_doctor" ||
+          activeStatus === "completed" ||
+          activeStatus === "visited" ||
+          activeStatus === "scheduled";
+
+        if (!hasClinicalActivity || activeStatus === "cancelled") {
+          return false;
+        }
       }
 
       // Dispensary filter
@@ -602,15 +676,30 @@ export default function AdminManageAppointmentPage() {
       if (idKey.startsWith("ESIC-")) idKey = idKey.replace(/^ESIC-/i, "ESI-");
       if (tokKey.startsWith("ESIC-")) tokKey = tokKey.replace(/^ESIC-/i, "ESI-");
 
-      if (
-        !key ||
-        pName.includes("anonymous") ||
+      if (!key || pName.includes("anonymous")) {
+        return false;
+      }
+
+      const isDeletedInCache =
         deletedAppointmentKeys.has(key) ||
         deletedAppointmentKeys.has(key.toUpperCase()) ||
         (idKey && (deletedAppointmentKeys.has(idKey) || deletedAppointmentKeys.has(idKey.toUpperCase()))) ||
-        (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())))
-      ) {
-        return false;
+        (tokKey && (deletedAppointmentKeys.has(tokKey) || deletedAppointmentKeys.has(tokKey.toUpperCase())));
+
+      if (isDeletedInCache) {
+        const activeStatus = String(app.status || "").toLowerCase();
+        const hasClinicalActivity =
+          app.receptionCheckedInAt ||
+          app.visitedAt ||
+          app.doctorConsultedAt ||
+          activeStatus === "with_doctor" ||
+          activeStatus === "completed" ||
+          activeStatus === "visited" ||
+          activeStatus === "scheduled";
+
+        if (!hasClinicalActivity || activeStatus === "cancelled") {
+          return false;
+        }
       }
 
       // Date filter with robust date matching
@@ -770,38 +859,13 @@ export default function AdminManageAppointmentPage() {
 
     if (app.id) {
       promises.push(deleteDoc(doc(bookingDb, "dispensary_appointments", app.id)).catch(() => {}));
-      promises.push(deleteDoc(doc(casesSettingsDb, "dispensary_appointments", app.id)).catch(() => {}));
-      promises.push(deleteDoc(doc(db, "dispensary_appointments", app.id)).catch(() => {}));
-      promises.push(deleteDoc(doc(db, "appointments", app.id)).catch(() => {}));
-      promises.push(deleteDoc(doc(bookingDb, "appointments", app.id)).catch(() => {}));
-      promises.push(deleteDoc(doc(casesSettingsDb, "appointments", app.id)).catch(() => {}));
+    }
+    if (app.tokenNo) {
+      const sanitized = app.tokenNo.replace(/[^a-zA-Z0-9_-]/g, "_");
+      promises.push(deleteDoc(doc(bookingDb, "dispensary_appointments", sanitized)).catch(() => {}));
     }
 
-    const identifiers = specificKeys;
-    for (const ident of identifiers) {
-      promises.push(
-        getDocs(query(collection(bookingDb, "dispensary_appointments"), where("tokenNo", "==", ident)))
-          .then((snap) => Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {}))))
-          .catch(() => {})
-      );
-      promises.push(
-        getDocs(query(collection(bookingDb, "dispensary_appointments"), where("referenceNo", "==", ident)))
-          .then((snap) => Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {}))))
-          .catch(() => {})
-      );
-      promises.push(
-        getDocs(query(collection(db, "dispensary_appointments"), where("tokenNo", "==", ident)))
-          .then((snap) => Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {}))))
-          .catch(() => {})
-      );
-      promises.push(
-        getDocs(query(collection(db, "dispensary_appointments"), where("referenceNo", "==", ident)))
-          .then((snap) => Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {}))))
-          .catch(() => {})
-      );
-    }
-
-    // Delete from Triage database via API
+    // Delete from Triage database and all connected databases via API
     promises.push(
       deleteAppointmentFromTriageApi({
         id: app.id,
@@ -903,34 +967,42 @@ export default function AdminManageAppointmentPage() {
         }
       } catch (_) {}
 
-      // Immediately filter local state
+      // Immediately filter local state and clear selection for 0ms UI response
       setAppointments((prev) => prev.filter((a) => !selectedIds.has(a.id)));
+      setSelectedIds(new Set());
 
-      for (const app of appsToDelete) {
-        try {
-          await archiveToRecentlyDeleted({
+      // Archive in background asynchronously
+      Promise.all(
+        appsToDelete.map((app) =>
+          archiveToRecentlyDeleted({
             item: app,
             itemType: "appointment",
             deletedBy: user?.displayName || user?.email || "Administrator",
             deletedByEmail: user?.email || "",
-          });
-        } catch (_) {}
-      }
+          }).catch(() => {})
+        )
+      ).catch(() => {});
 
-      await Promise.all(appsToDelete.map((app) => deleteAppointmentFromAllDatabases(app)));
+      // Direct client deletion by doc ID (parallel and lightweight)
+      await Promise.all(
+        appsToDelete.map((app) =>
+          app.id
+            ? deleteDoc(doc(bookingDb, "dispensary_appointments", app.id)).catch(() => {})
+            : Promise.resolve()
+        )
+      );
 
-      // Purge in bulk from Triage database via API
+      // Purge in bulk from all databases via 1 single server API call
       await deleteAppointmentFromTriageApi({
-        tokens: appsToDelete.map((a) => a.tokenNo).filter(Boolean),
-        ids: appsToDelete.map((a) => a.id).filter(Boolean),
+        tokens,
+        ids,
       }).catch((e) => console.warn("Triage bulk delete notice:", e));
 
-      toast.success(`Successfully deleted ${count} appointment(s) from all databases.`);
+      toast.success(`Successfully deleted ${count} appointment(s).`);
       logUserActivity(user?.email, {
         desc: `Admin bulk deleted ${count} appointment(s) from all databases`,
         type: "delete",
       });
-      setSelectedIds(new Set());
     } catch (err: any) {
       console.error("Bulk delete error:", err);
       toast.error("Failed to delete some appointments: " + (err.message || "Unknown error"));
