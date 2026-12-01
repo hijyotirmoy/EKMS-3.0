@@ -2165,26 +2165,6 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     setActionLoading(true);
     try {
       const bDb = getBookingDb();
-      if (bDb) {
-        try {
-          const slotCheckSnap = await getDocs(
-            query(collection(bDb, "dispensary_appointments"), where("date", "==", targetDate))
-          );
-          const liveConflict = slotCheckSnap.docs.find((d) => {
-            const data = d.data();
-            if (data.status === "cancelled") return false;
-            const fac = data.dispensaryName || data.facilityName || "";
-            return areFacilitiesMatching(fac, manualBookingModal.dispensaryName) && areSlotsMatching(data.timeSlot, targetSlot);
-          });
-          if (liveConflict) {
-            setActionLoading(false);
-            toast.error(`Slot ${targetSlot} was just booked and locked for ${manualBookingModal.dispensaryName}. Please select another slot.`);
-            return;
-          }
-        } catch (e) {
-          console.warn("Live slot check error:", (e as any)?.message);
-        }
-      }
 
       const cleanAgent = formatAgentFullName(
         currentAgent?.displayName ||

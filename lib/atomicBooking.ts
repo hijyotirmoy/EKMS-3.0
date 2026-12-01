@@ -16,7 +16,6 @@ export function buildSlotLockId(facilityName: string, dateStr: string, timeSlot:
 
   const cleanDate = String(dateStr || "").replace(/[^0-9-]/g, "");
 
-  // Normalize start time (e.g. "10:03 AM - 10:06 AM" -> "1003am", "02:15 PM..." -> "215pm")
   const startPart = String(timeSlot || "")
     .toLowerCase()
     .split("-")[0]
@@ -57,10 +56,10 @@ export interface AtomicBookingResult {
 }
 
 /**
- * Executes an atomic Firestore transaction that:
- * 1. Allocates a strictly unique monotonic token (reads `counters/bookingSequence` + verifies `dispensary_appointments/{docId}` is free)
- * 2. Atomically checks & claims `slot_locks/{fac_date_slot}` (automatically bumping to the next free slot if taken simultaneously by another agent)
- * 3. Writes the appointment document without ever overwriting an existing patient's booking.
+ * Fast, single-roundtrip atomic Firestore transaction that:
+ * 1. Parallel-fetches `counters/bookingSequence`, speculative next appointment doc, and next 3 `slot_locks` in ONE round-trip.
+ * 2. Guarantees unique monotonic token allocation with zero overwrites (`merge: false`).
+ * 3. Atomically reserves `slot_locks/{fac_date_slot}` (bumping cleanly if another agent grabbed it simultaneously).
  */
 export async function commitAtomicAppointment(params: AtomicBookingParams): Promise<AtomicBookingResult> {
   const {
@@ -89,27 +88,29 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
     };
   }
 
-  // Seed high-water mark from latest live docs if caller's minFloorSeq might lag behind counters
+  // Only do a quick high-water scan when caller had no local sequence floor
   let dynamicFloor = minFloorSeq;
-  try {
-    const recentSnap = await Promise.race([
-      getDocs(query(collection(db, "dispensary_appointments"), orderBy("createdAt", "desc"), limit(12))),
-      new Promise<any>((_, reject) => setTimeout(() => reject(new Error("timeout")), 700)),
-    ]).catch(() => null);
-    if (recentSnap?.forEach) {
-      recentSnap.forEach((d: any) => {
-        const dat = d.data ? d.data() : {};
-        const tok = String(dat.tokenNo || dat.referenceNo || d.id || "").trim();
-        const m = tok.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
-        if (m) {
-          const num = parseInt(m[1], 10);
-          if (num > dynamicFloor && num < 200000) dynamicFloor = num;
-        }
-      });
-    }
-  } catch (_) {}
+  if (dynamicFloor <= 0) {
+    try {
+      const recentSnap = await Promise.race([
+        getDocs(query(collection(db, "dispensary_appointments"), orderBy("createdAt", "desc"), limit(5))),
+        new Promise<any>((_, reject) => setTimeout(() => reject(new Error("timeout")), 350)),
+      ]).catch(() => null);
+      if (recentSnap?.forEach) {
+        recentSnap.forEach((d: any) => {
+          const dat = d.data ? d.data() : {};
+          const tok = String(dat.tokenNo || dat.referenceNo || d.id || "").trim();
+          const m = tok.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
+          if (m) {
+            const num = parseInt(m[1], 10);
+            if (num > dynamicFloor && num < 200000) dynamicFloor = num;
+          }
+        });
+      }
+    } catch (_) {}
+  }
 
-  // Build ordered slot candidates starting with requestedSlot, then subsequent open slots on requestedDate
+  // Build ordered slot candidates starting with requestedSlot, then subsequent open slots
   const slotCandidates: string[] = [];
   if (requestedSlot) slotCandidates.push(requestedSlot);
   if (autoBumpSlot && Array.isArray(ALL_OPD_TIME_SLOTS)) {
@@ -124,7 +125,7 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
       if (!slotCandidates.some((c) => areSlotsMatching(c, s))) {
         slotCandidates.push(s);
       }
-      if (slotCandidates.length >= 25) break;
+      if (slotCandidates.length >= 20) break;
     }
   }
 
@@ -132,10 +133,33 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
   for (let attempt = 0; attempt < maxOuterRetries; attempt++) {
     try {
       const txResult = await runTransaction(db, async (transaction) => {
-        // --- PHASE 1: ALL TRANSACTION READS FIRST ---
         const counterRef = doc(db, "counters", "bookingSequence");
-        const counterSnap = await transaction.get(counterRef);
 
+        // Pre-prepare speculative token & top 3 slot lock refs for ONE parallel read round-trip
+        const specSeq = dynamicFloor > 0 ? dynamicFloor + 1 : 0;
+        const specToken = specSeq > 0 ? `${prefix}-${String(specSeq).padStart(6, "0")}-${suffix}` : "";
+        const specDocId = specToken ? specToken.replace(/[^a-zA-Z0-9_-]/g, "_") : "";
+
+        const useLocks = Boolean(!skipSlotLock && facilityName && requestedDate && slotCandidates.length > 0);
+        const batchSlotCount = useLocks ? Math.min(3, slotCandidates.length) : 0;
+        const lockRefsBatch = Array.from({ length: batchSlotCount }, (_, idx) => {
+          const lockId = buildSlotLockId(facilityName, requestedDate, slotCandidates[idx]);
+          return doc(db, "slot_locks", lockId);
+        });
+
+        const readPromises: Promise<any>[] = [transaction.get(counterRef)];
+        if (specDocId) {
+          readPromises.push(transaction.get(doc(db, "dispensary_appointments", specDocId)));
+        }
+        lockRefsBatch.forEach((lRef) => readPromises.push(transaction.get(lRef)));
+
+        const snaps = await Promise.all(readPromises);
+        let cursor = 0;
+        const counterSnap = snaps[cursor++];
+        const specApptSnap = specDocId ? snaps[cursor++] : null;
+        const preFetchedLockSnaps = lockRefsBatch.map(() => snaps[cursor++]);
+
+        // 1A. Resolve exact unused token sequence
         let counterLast = 0;
         if (counterSnap.exists()) {
           const val = Number(counterSnap.data()?.lastSeq);
@@ -144,13 +168,24 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
           }
         }
 
-        // 1A. Find strictly unused sequence & token
         let candidateSeq = Math.max(counterLast, dynamicFloor) + 1;
         let candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
         let candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
 
+        // Use speculative snap if it matches, otherwise run fast existence checks
         let tokenChecks = 0;
-        while (tokenChecks < 15) {
+        if (specDocId && candidateDocId === specDocId && specApptSnap) {
+          if (specApptSnap.exists()) {
+            tokenChecks = 1;
+            candidateSeq++;
+            candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+            candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+          } else {
+            tokenChecks = -1; // Verified free in Batch 1!
+          }
+        }
+
+        while (tokenChecks >= 0 && tokenChecks < 15) {
           const apptCheckRef = doc(db, "dispensary_appointments", candidateDocId);
           const apptCheckSnap = await transaction.get(apptCheckRef);
           if (!apptCheckSnap.exists()) {
@@ -162,18 +197,23 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
           candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
         }
 
-        // 1B. Atomically find and reserve an un-taken time slot via `slot_locks`
+        // 1B. Resolve exact slot lock (starting with pre-fetched Batch 1 snaps)
         let chosenSlot = requestedSlot;
         let chosenLockRef: any = null;
         let slotWasBumped = false;
 
-        if (!skipSlotLock && facilityName && requestedDate && slotCandidates.length > 0) {
+        if (useLocks) {
           let foundFreeSlot = false;
           for (let i = 0; i < slotCandidates.length; i++) {
             const slotCand = slotCandidates[i];
-            const lockId = buildSlotLockId(facilityName, requestedDate, slotCand);
-            const lockRef = doc(db, "slot_locks", lockId);
-            const lockSnap = await transaction.get(lockRef);
+            const lockRef =
+              i < lockRefsBatch.length
+                ? lockRefsBatch[i]
+                : doc(db, "slot_locks", buildSlotLockId(facilityName, requestedDate, slotCand));
+            const lockSnap =
+              i < preFetchedLockSnaps.length
+                ? preFetchedLockSnaps[i]
+                : await transaction.get(lockRef);
 
             if (!lockSnap.exists()) {
               chosenSlot = slotCand;
@@ -183,7 +223,6 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
               break;
             }
 
-            // Lock doc exists: check if the linked appointment was cancelled or deleted
             const lockData = lockSnap.data() || {};
             if (lockData.status === "cancelled") {
               chosenSlot = slotCand;
@@ -205,7 +244,6 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
                 break;
               }
             } else {
-              // Malformed lock doc without linked token -> safe to reclaim
               chosenSlot = slotCand;
               chosenLockRef = lockRef;
               slotWasBumped = i > 0;
@@ -213,7 +251,6 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
               break;
             }
 
-            // If caller requested strict no-bump (e.g. manual selection), abort cleanly on first conflict
             if (!autoBumpSlot) {
               const err: any = new Error(`Slot ${slotCand} was just booked by another agent.`);
               err.code = "SLOT_ALREADY_BOOKED";
@@ -228,7 +265,7 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
           }
         }
 
-        // --- PHASE 2: ALL TRANSACTION WRITES ---
+        // --- PHASE 2: ATOMIC COMMIT ---
         const finalApptRef = doc(db, "dispensary_appointments", candidateDocId);
         const finalPayload = buildRecord({
           tokenNo: candidateToken,
@@ -295,8 +332,7 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
         /aborted|contention|retry/i.test(err?.message || "");
 
       if (isTransientContention && attempt < maxOuterRetries - 1) {
-        // Brief jitter backoff before retry
-        await new Promise((r) => setTimeout(r, 60 + Math.floor(Math.random() * 120)));
+        await new Promise((r) => setTimeout(r, 40 + Math.floor(Math.random() * 80)));
         continue;
       }
 

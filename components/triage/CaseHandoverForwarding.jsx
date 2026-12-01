@@ -2453,45 +2453,6 @@ ${historySection}`;
     setIsBookingSubmitting(true);
     try {
       const resolvedFacilityName = selectedFacility?.name || facilityDisplayName;
-
-      // Fast non-blocking live double booking check with 400ms race fallback
-      const bDbCheck = getBookingDb();
-      if (bDbCheck && typeof getDocs === "function") {
-        try {
-          const liveCheckSnap = await Promise.race([
-            getDocs(query(collection(bDbCheck, "dispensary_appointments"), where("date", "==", apptDate))),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("fast_fallback")), 400))
-          ]);
-          if (liveCheckSnap?.docs) {
-            const liveConflict = liveCheckSnap.docs.find((d) => {
-              const data = d.data();
-              if (data.status === "cancelled") return false;
-              if (curDocIdForCheck && (data.id === curDocIdForCheck || data.tokenNo === curDocIdForCheck || data.referenceNo === curDocIdForCheck)) return false;
-              const fac = data.dispensaryName || data.facilityName || "";
-              return areFacilitiesMatching(fac, targetFacForCheck) && areSlotsMatching(data.timeSlot, activeSlotToBook);
-            });
-            if (liveConflict) {
-              const liveAllAppts = [
-                ...(Array.isArray(existingAppointments) ? existingAppointments : []),
-                ...(liveCheckSnap.docs.map(d => ({ id: d.id, ...d.data() })))
-              ];
-              const nextSlot = findNextAvailableSlot(activeSlotToBook, apptDate, targetFacForCheck, liveAllAppts, curDocIdForCheck);
-              if (nextSlot) {
-                activeSlotToBook = nextSlot;
-                setApptTimeSlot(nextSlot);
-                toast.info(`Slot was just taken in real-time. Automatically assigned next available slot: ${nextSlot}`);
-              } else {
-                toast.error(`Slot ${activeSlotToBook} was just booked and all other slots are full. Please choose another date.`);
-                setIsBookingSubmitting(false);
-                bookingLockRef.current = false;
-                return;
-              }
-            }
-          }
-        } catch (e) {
-          // Fast fallback to existingAppointments cache (<1ms)
-        }
-      }
       let unifiedReferenceNo = getUnifiedReferenceCode(selectedTeam.id, selectedFacility, resolvedFacilityName);
       const tokenNo = unifiedReferenceNo;
       const resolvedChiefComplaint =
