@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { doc, getDoc, getDocs, setDoc, runTransaction, collection, query, orderBy, limit } from "firebase/firestore";
 import { getActiveBookingDb, getOldBookingDb, getCasesSettingsDb } from "@/lib/firebase";
+import { isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, isPermissionError } from "@/lib/atomicBooking";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -155,7 +156,8 @@ async function processTokenRequest(request: NextRequest): Promise<NextResponse> 
   const recordsMaxSeq = getMaxSeqFromLocalRecords();
   let floorHighest = Math.max(inMemoryLastSeq, fileSeq, recordsMaxSeq, 0);
 
-  const primaryDb = getActiveBookingDb() || getCasesSettingsDb();
+  const candidateDbs = [getActiveBookingDb(), getOldBookingDb(), getCasesSettingsDb()].filter(Boolean);
+  const primaryDb = candidateDbs.find((d) => !isDbQuotaExhausted(d)) || candidateDbs[0];
 
   // Preview / Peek mode: read-only check
   if (isPreview) {
@@ -163,7 +165,10 @@ async function processTokenRequest(request: NextRequest): Promise<NextResponse> 
     if (primaryDb) {
       try {
         const [counterSnap, recentHigh] = await Promise.all([
-          getDoc(doc(primaryDb, "counters", "bookingSequence")).catch(() => null),
+          getDoc(doc(primaryDb, "counters", "bookingSequence")).catch((e: any) => {
+            if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(primaryDb);
+            return null;
+          }),
           getRecentFirestoreHighWater(primaryDb),
         ]);
         const cSeq = counterSnap?.exists() ? Number(counterSnap.data()?.lastSeq || 0) : 0;
@@ -185,66 +190,75 @@ async function processTokenRequest(request: NextRequest): Promise<NextResponse> 
     );
   }
 
-  // Atomic mode: run an awaited Firestore Transaction so concurrent serverless instances
-  // NEVER receive the same token number.
+  // Atomic mode: run an awaited Firestore Transaction with { maxAttempts: 1 } and instant failover
+  // so a quota-exhausted primary DB never causes a 5x backoff delay or duplicate tokens.
   let nextSeq = 0;
   let tokenNo = "";
   let docId = "";
 
-  if (primaryDb) {
+  for (const targetDb of candidateDbs) {
+    if (!targetDb || isDbQuotaExhausted(targetDb)) continue;
     try {
       // Seed floor with recent high-water mark from Firestore in case counter ever lagged behind
-      const recentHigh = await getRecentFirestoreHighWater(primaryDb);
+      const recentHigh = await getRecentFirestoreHighWater(targetDb);
       if (recentHigh > floorHighest && recentHigh < 200000) {
         floorHighest = recentHigh;
       }
 
-      const counterRef = doc(primaryDb, "counters", "bookingSequence");
-      const txResult = await runTransaction(primaryDb, async (transaction) => {
-        const counterSnap = await transaction.get(counterRef);
-        let counterLast = 0;
-        if (counterSnap.exists()) {
-          const val = Number(counterSnap.data()?.lastSeq);
-          if (!isNaN(val) && val > 0 && val < 200000) {
-            counterLast = val;
+      const counterRef = doc(targetDb, "counters", "bookingSequence");
+      const txResult = await runTransaction(
+        targetDb,
+        async (transaction) => {
+          const counterSnap = await transaction.get(counterRef);
+          let counterLast = 0;
+          if (counterSnap.exists()) {
+            const val = Number(counterSnap.data()?.lastSeq);
+            if (!isNaN(val) && val > 0 && val < 200000) {
+              counterLast = val;
+            }
           }
-        }
 
-        let candidateSeq = Math.max(counterLast, floorHighest) + 1;
-        let candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
-        let candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+          let candidateSeq = Math.max(counterLast, floorHighest) + 1;
+          let candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+          let candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
 
-        // Verify the appointment document does not already exist (all reads before writes!)
-        let checks = 0;
-        while (checks < 15) {
-          const apptRef = doc(primaryDb, "dispensary_appointments", candidateDocId);
-          const apptSnap = await transaction.get(apptRef);
-          if (!apptSnap.exists()) {
-            break;
+          // Verify the appointment document does not already exist (all reads before writes!)
+          let checks = 0;
+          while (checks < 10) {
+            const apptRef = doc(targetDb, "dispensary_appointments", candidateDocId);
+            const apptSnap = await transaction.get(apptRef);
+            if (!apptSnap.exists()) {
+              break;
+            }
+            checks++;
+            candidateSeq++;
+            candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+            candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
           }
-          checks++;
-          candidateSeq++;
-          candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
-          candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-        }
 
-        transaction.set(
-          counterRef,
-          {
-            lastSeq: candidateSeq,
-            lastAssignedToken: candidateToken,
-            updatedAt: Date.now(),
-          },
-          { merge: true }
-        );
+          transaction.set(
+            counterRef,
+            {
+              lastSeq: candidateSeq,
+              lastAssignedToken: candidateToken,
+              updatedAt: Date.now(),
+            },
+            { merge: true }
+          );
 
-        return { seq: candidateSeq, tokenNo: candidateToken, docId: candidateDocId };
-      });
+          return { seq: candidateSeq, tokenNo: candidateToken, docId: candidateDocId };
+        },
+        { maxAttempts: 1 }
+      );
 
       nextSeq = txResult.seq;
       tokenNo = txResult.tokenNo;
       docId = txResult.docId;
+      break;
     } catch (txErr: any) {
+      if (isQuotaOrRateLimitError(txErr) || isPermissionError(txErr)) {
+        markDbQuotaExhausted(targetDb);
+      }
       console.warn("Atomic next-token transaction warning:", txErr?.message || txErr);
     }
   }

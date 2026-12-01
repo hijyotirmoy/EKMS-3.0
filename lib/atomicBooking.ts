@@ -1,6 +1,75 @@
 import { doc, runTransaction, getDocs, collection, query, orderBy, limit } from "firebase/firestore";
 import { ALL_OPD_TIME_SLOTS, isSlotInPast, isLunchSlot, areSlotsMatching } from "./slotTiming";
 
+// ------------------------------------------------------------------------------
+// Per-Database Quota / Permission Circuit Breaker (Prevents 429 retry storms)
+// ------------------------------------------------------------------------------
+const QUOTA_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
+const PERMISSION_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes
+const exhaustedDbUntil = new Map<string, number>();
+
+export function getDbProjectKey(db: any): string {
+  if (!db) return "";
+  return String(db?.app?.options?.projectId || db?.app?.name || "");
+}
+
+export function isQuotaOrRateLimitError(err: any): boolean {
+  const code = String(err?.code || "").toLowerCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    code === "resource-exhausted" ||
+    code.includes("resource-exhausted") ||
+    msg.includes("resource-exhausted") ||
+    msg.includes("quota exceeded") ||
+    msg.includes("429") ||
+    msg.includes("too many requests")
+  );
+}
+
+export function isPermissionError(err: any): boolean {
+  const code = String(err?.code || "").toLowerCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    code === "permission-denied" ||
+    code.includes("permission-denied") ||
+    msg.includes("missing or insufficient permissions")
+  );
+}
+
+export function isDbQuotaExhausted(db: any): boolean {
+  const key = getDbProjectKey(db);
+  if (!key) return false;
+  const now = Date.now();
+  const memUntil = exhaustedDbUntil.get(key) || 0;
+  if (memUntil > now) return true;
+  if (typeof window !== "undefined") {
+    try {
+      const raw = sessionStorage.getItem(`ekms_db_cooldown_${key}`);
+      if (raw) {
+        const until = Number(raw);
+        if (!isNaN(until) && until > now) {
+          exhaustedDbUntil.set(key, until);
+          return true;
+        }
+        sessionStorage.removeItem(`ekms_db_cooldown_${key}`);
+      }
+    } catch (_) {}
+  }
+  return false;
+}
+
+export function markDbQuotaExhausted(db: any, ttlMs: number = QUOTA_COOLDOWN_MS): void {
+  const key = getDbProjectKey(db);
+  if (!key) return;
+  const until = Date.now() + ttlMs;
+  exhaustedDbUntil.set(key, until);
+  if (typeof window !== "undefined") {
+    try {
+      sessionStorage.setItem(`ekms_db_cooldown_${key}`, String(until));
+    } catch (_) {}
+  }
+}
+
 /**
  * Normalize a facility name + date + slot into a deterministic Firestore doc ID
  * for `slot_locks`. Ensures "ESIS Dispensary, Amingaon" and "ESIS Dispensary Amingaon"
@@ -27,6 +96,7 @@ export function buildSlotLockId(facilityName: string, dateStr: string, timeSlot:
 
 export interface AtomicBookingParams {
   db: any;
+  fallbackDbs?: any[];
   prefix?: string;
   suffix?: string;
   requestedDate: string;
@@ -50,52 +120,54 @@ export interface AtomicBookingResult {
   seq: number;
   timeSlot: string;
   slotWasBumped: boolean;
+  committedDb?: string;
   record?: Record<string, any>;
   errorCode?: string;
   errorMessage?: string;
 }
 
-/**
- * Fast, single-roundtrip atomic Firestore transaction that:
- * 1. Parallel-fetches `counters/bookingSequence`, speculative next appointment doc, and next 3 `slot_locks` in ONE round-trip.
- * 2. Guarantees unique monotonic token allocation with zero overwrites (`merge: false`).
- * 3. Atomically reserves `slot_locks/{fac_date_slot}` (bumping cleanly if another agent grabbed it simultaneously).
- */
-export async function commitAtomicAppointment(params: AtomicBookingParams): Promise<AtomicBookingResult> {
+async function runAtomicTransactionOnSingleDb(params: {
+  targetDb: any;
+  prefix: string;
+  suffix: string;
+  requestedDate: string;
+  requestedSlot: string;
+  facilityName: string;
+  minFloorSeq: number;
+  slotCandidates: string[];
+  autoBumpSlot: boolean;
+  skipSlotLock: boolean;
+  maxSdkAttempts: number;
+  buildRecord: AtomicBookingParams["buildRecord"];
+}): Promise<AtomicBookingResult & { shouldFailover?: boolean }> {
   const {
-    db,
-    prefix = "ESI",
-    suffix = "DISP",
+    targetDb,
+    prefix,
+    suffix,
     requestedDate,
     requestedSlot,
     facilityName,
-    minFloorSeq = 0,
-    autoBumpSlot = true,
-    skipSlotLock = false,
+    minFloorSeq,
+    slotCandidates,
+    autoBumpSlot,
+    skipSlotLock,
+    maxSdkAttempts,
     buildRecord,
   } = params;
 
-  if (!db) {
-    return {
-      committed: false,
-      tokenNo: "",
-      docId: "",
-      seq: 0,
-      timeSlot: requestedSlot,
-      slotWasBumped: false,
-      errorCode: "NO_DB",
-      errorMessage: "Database instance unavailable.",
-    };
-  }
+  const targetKey = getDbProjectKey(targetDb);
 
   // Only do a quick high-water scan when caller had no local sequence floor
   let dynamicFloor = minFloorSeq;
   if (dynamicFloor <= 0) {
     try {
       const recentSnap = await Promise.race([
-        getDocs(query(collection(db, "dispensary_appointments"), orderBy("createdAt", "desc"), limit(5))),
+        getDocs(query(collection(targetDb, "dispensary_appointments"), orderBy("createdAt", "desc"), limit(5))),
         new Promise<any>((_, reject) => setTimeout(() => reject(new Error("timeout")), 350)),
-      ]).catch(() => null);
+      ]).catch((e: any) => {
+        if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(targetDb);
+        return null;
+      });
       if (recentSnap?.forEach) {
         recentSnap.forEach((d: any) => {
           const dat = d.data ? d.data() : {};
@@ -108,6 +180,341 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
         });
       }
     } catch (_) {}
+  }
+
+  // Re-check circuit breaker in case the floor scan just tripped it
+  if (isDbQuotaExhausted(targetDb)) {
+    return {
+      committed: false,
+      tokenNo: "",
+      docId: "",
+      seq: 0,
+      timeSlot: requestedSlot,
+      slotWasBumped: false,
+      errorCode: "resource-exhausted",
+      errorMessage: `Database ${targetKey} quota cooled down`,
+      shouldFailover: true,
+    };
+  }
+
+  const maxOuterRetries = 3;
+  for (let attempt = 0; attempt < maxOuterRetries; attempt++) {
+    try {
+      const txResult = await runTransaction(
+        targetDb,
+        async (transaction) => {
+          const counterRef = doc(targetDb, "counters", "bookingSequence");
+
+          // Pre-prepare speculative token & top 1 slot lock ref for ONE minimal parallel round-trip
+          // (2-3 doc reads instead of 5, saving ~40% of Firestore daily quota)
+          const specSeq = dynamicFloor > 0 ? dynamicFloor + 1 : 0;
+          const specToken = specSeq > 0 ? `${prefix}-${String(specSeq).padStart(6, "0")}-${suffix}` : "";
+          const specDocId = specToken ? specToken.replace(/[^a-zA-Z0-9_-]/g, "_") : "";
+
+          const useLocks = Boolean(!skipSlotLock && facilityName && requestedDate && slotCandidates.length > 0);
+          const firstLockRef = useLocks
+            ? doc(targetDb, "slot_locks", buildSlotLockId(facilityName, requestedDate, slotCandidates[0]))
+            : null;
+
+          const readPromises: Promise<any>[] = [transaction.get(counterRef)];
+          if (specDocId) {
+            readPromises.push(transaction.get(doc(targetDb, "dispensary_appointments", specDocId)));
+          }
+          if (firstLockRef) {
+            readPromises.push(transaction.get(firstLockRef));
+          }
+
+          const snaps = await Promise.all(readPromises);
+          let cursor = 0;
+          const counterSnap = snaps[cursor++];
+          const specApptSnap = specDocId ? snaps[cursor++] : null;
+          const firstLockSnap = firstLockRef ? snaps[cursor++] : null;
+
+          // 1A. Resolve exact unused token sequence
+          let counterLast = 0;
+          if (counterSnap.exists()) {
+            const val = Number(counterSnap.data()?.lastSeq);
+            if (!isNaN(val) && val > 0 && val < 200000) {
+              counterLast = val;
+            }
+          }
+
+          let candidateSeq = Math.max(counterLast, dynamicFloor) + 1;
+          let candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+          let candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+
+          // Use speculative snap if it matches, otherwise run fast existence checks
+          let tokenChecks = 0;
+          if (specDocId && candidateDocId === specDocId && specApptSnap) {
+            if (specApptSnap.exists()) {
+              tokenChecks = 1;
+              candidateSeq++;
+              candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+              candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+            } else {
+              tokenChecks = -1; // Verified free in Batch 1!
+            }
+          }
+
+          while (tokenChecks >= 0 && tokenChecks < 15) {
+            const apptCheckRef = doc(targetDb, "dispensary_appointments", candidateDocId);
+            const apptCheckSnap = await transaction.get(apptCheckRef);
+            if (!apptCheckSnap.exists()) {
+              break;
+            }
+            tokenChecks++;
+            candidateSeq++;
+            candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+            candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+          }
+
+          // 1B. Resolve exact slot lock (starting with pre-fetched Batch 1 snap for slot[0])
+          let chosenSlot = requestedSlot;
+          let chosenLockRef: any = null;
+          let slotWasBumped = false;
+
+          if (useLocks) {
+            let foundFreeSlot = false;
+            for (let i = 0; i < slotCandidates.length; i++) {
+              const slotCand = slotCandidates[i];
+              const lockRef =
+                i === 0 && firstLockRef
+                  ? firstLockRef
+                  : doc(targetDb, "slot_locks", buildSlotLockId(facilityName, requestedDate, slotCand));
+              const lockSnap =
+                i === 0 && firstLockSnap
+                  ? firstLockSnap
+                  : await transaction.get(lockRef);
+
+              if (!lockSnap.exists()) {
+                chosenSlot = slotCand;
+                chosenLockRef = lockRef;
+                slotWasBumped = i > 0;
+                foundFreeSlot = true;
+                break;
+              }
+
+              const lockData = lockSnap.data() || {};
+              if (lockData.status === "cancelled") {
+                chosenSlot = slotCand;
+                chosenLockRef = lockRef;
+                slotWasBumped = i > 0;
+                foundFreeSlot = true;
+                break;
+              }
+
+              const linkedToken = String(lockData.tokenNo || lockData.docId || "").trim();
+              if (linkedToken) {
+                const linkedSnap = await transaction.get(doc(targetDb, "dispensary_appointments", linkedToken));
+                const linkedStatus = String(linkedSnap.data()?.status || "").toLowerCase();
+                if (!linkedSnap.exists() || linkedStatus === "cancelled") {
+                  chosenSlot = slotCand;
+                  chosenLockRef = lockRef;
+                  slotWasBumped = i > 0;
+                  foundFreeSlot = true;
+                  break;
+                }
+              } else {
+                chosenSlot = slotCand;
+                chosenLockRef = lockRef;
+                slotWasBumped = i > 0;
+                foundFreeSlot = true;
+                break;
+              }
+
+              if (!autoBumpSlot) {
+                const err: any = new Error(`Slot ${slotCand} was just booked by another agent.`);
+                err.code = "SLOT_ALREADY_BOOKED";
+                throw err;
+              }
+            }
+
+            if (!foundFreeSlot) {
+              const err: any = new Error(`All upcoming OPD slots at ${facilityName} for ${requestedDate} are booked.`);
+              err.code = "NO_SLOTS_AVAILABLE";
+              throw err;
+            }
+          }
+
+          // --- PHASE 2: ATOMIC COMMIT ---
+          const finalApptRef = doc(targetDb, "dispensary_appointments", candidateDocId);
+          const finalPayload = buildRecord({
+            tokenNo: candidateToken,
+            docId: candidateDocId,
+            seq: candidateSeq,
+            timeSlot: chosenSlot,
+          });
+
+          transaction.set(
+            counterRef,
+            {
+              lastSeq: candidateSeq,
+              lastAssignedToken: candidateToken,
+              updatedAt: Date.now(),
+            },
+            { merge: true }
+          );
+
+          if (chosenLockRef) {
+            transaction.set(chosenLockRef, {
+              tokenNo: candidateToken,
+              docId: candidateDocId,
+              date: requestedDate,
+              timeSlot: chosenSlot,
+              facilityName,
+              status: "active",
+              updatedAt: Date.now(),
+            });
+          }
+
+          transaction.set(finalApptRef, finalPayload, { merge: false });
+
+          return {
+            tokenNo: candidateToken,
+            docId: candidateDocId,
+            seq: candidateSeq,
+            timeSlot: chosenSlot,
+            slotWasBumped,
+            record: finalPayload,
+          };
+        },
+        { maxAttempts: maxSdkAttempts }
+      );
+
+      return {
+        committed: true,
+        committedDb: targetKey,
+        ...txResult,
+      };
+    } catch (err: any) {
+      if (err?.code === "SLOT_ALREADY_BOOKED" || err?.code === "NO_SLOTS_AVAILABLE") {
+        return {
+          committed: false,
+          tokenNo: "",
+          docId: "",
+          seq: 0,
+          timeSlot: requestedSlot,
+          slotWasBumped: false,
+          errorCode: err.code,
+          errorMessage: err.message,
+          shouldFailover: false,
+        };
+      }
+
+      if (isQuotaOrRateLimitError(err)) {
+        markDbQuotaExhausted(targetDb, QUOTA_COOLDOWN_MS);
+        console.warn(`Firestore quota exhausted on ${targetKey}; failing over immediately.`);
+        return {
+          committed: false,
+          tokenNo: "",
+          docId: "",
+          seq: 0,
+          timeSlot: requestedSlot,
+          slotWasBumped: false,
+          errorCode: "resource-exhausted",
+          errorMessage: err?.message || "Quota exceeded",
+          shouldFailover: true,
+        };
+      }
+
+      if (isPermissionError(err)) {
+        markDbQuotaExhausted(targetDb, PERMISSION_COOLDOWN_MS);
+        return {
+          committed: false,
+          tokenNo: "",
+          docId: "",
+          seq: 0,
+          timeSlot: requestedSlot,
+          slotWasBumped: false,
+          errorCode: "permission-denied",
+          errorMessage: err?.message || "Permission denied",
+          shouldFailover: true,
+        };
+      }
+
+      const isTransientContention =
+        err?.code === "aborted" ||
+        err?.code === "failed-precondition" ||
+        /aborted|contention|retry/i.test(err?.message || "");
+
+      if (isTransientContention && attempt < maxOuterRetries - 1) {
+        await new Promise((r) => setTimeout(r, 40 + Math.floor(Math.random() * 80)));
+        continue;
+      }
+
+      console.warn(`commitAtomicAppointment warning on ${targetKey}:`, err?.code, err?.message);
+      return {
+        committed: false,
+        tokenNo: "",
+        docId: "",
+        seq: 0,
+        timeSlot: requestedSlot,
+        slotWasBumped: false,
+        errorCode: err?.code || "TX_FAILED",
+        errorMessage: err?.message || "Transaction failed",
+        shouldFailover: true,
+      };
+    }
+  }
+
+  return {
+    committed: false,
+    tokenNo: "",
+    docId: "",
+    seq: 0,
+    timeSlot: requestedSlot,
+    slotWasBumped: false,
+    errorCode: "TX_RETRY_EXHAUSTED",
+    errorMessage: "Could not acquire transaction after retries.",
+    shouldFailover: true,
+  };
+}
+
+/**
+ * Fast, single-roundtrip atomic Firestore transaction with automatic circuit-breaker failover:
+ * 1. Skips any Firestore project whose quota cooldown is active (0ms overhead, zero 429 errors).
+ * 2. Runs `maxAttempts: 1` inside `runTransaction` so quota failures fail over to `fallbackDbs` immediately
+ *    instead of burning 10s on 5 SDK retries.
+ * 3. Guarantees unique monotonic token allocation (`counters/bookingSequence` + `minFloorSeq` safety floor)
+ *    with zero overwrites (`merge: false`) and atomic `slot_locks/{fac_date_slot}` reservation.
+ */
+export async function commitAtomicAppointment(params: AtomicBookingParams): Promise<AtomicBookingResult> {
+  const {
+    db,
+    fallbackDbs = [],
+    prefix = "ESI",
+    suffix = "DISP",
+    requestedDate,
+    requestedSlot,
+    facilityName,
+    minFloorSeq = 0,
+    autoBumpSlot = true,
+    skipSlotLock = false,
+    buildRecord,
+  } = params;
+
+  // Build ordered, de-duplicated candidate DB list
+  const candidateDbs: any[] = [];
+  const seenKeys = new Set<string>();
+  for (const cand of [db, ...fallbackDbs]) {
+    if (!cand) continue;
+    const key = getDbProjectKey(cand);
+    if (key && seenKeys.has(key)) continue;
+    if (key) seenKeys.add(key);
+    candidateDbs.push(cand);
+  }
+
+  if (candidateDbs.length === 0) {
+    return {
+      committed: false,
+      tokenNo: "",
+      docId: "",
+      seq: 0,
+      timeSlot: requestedSlot,
+      slotWasBumped: false,
+      errorCode: "NO_DB",
+      errorMessage: "Database instance unavailable.",
+    };
   }
 
   // Build ordered slot candidates starting with requestedSlot, then subsequent open slots
@@ -129,235 +536,49 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
     }
   }
 
-  const maxOuterRetries = 3;
-  for (let attempt = 0; attempt < maxOuterRetries; attempt++) {
-    try {
-      const txResult = await runTransaction(db, async (transaction) => {
-        const counterRef = doc(db, "counters", "bookingSequence");
+  let lastResult: AtomicBookingResult | null = null;
+  for (let idx = 0; idx < candidateDbs.length; idx++) {
+    const targetDb = candidateDbs[idx];
+    if (isDbQuotaExhausted(targetDb)) {
+      continue;
+    }
 
-        // Pre-prepare speculative token & top 3 slot lock refs for ONE parallel read round-trip
-        const specSeq = dynamicFloor > 0 ? dynamicFloor + 1 : 0;
-        const specToken = specSeq > 0 ? `${prefix}-${String(specSeq).padStart(6, "0")}-${suffix}` : "";
-        const specDocId = specToken ? specToken.replace(/[^a-zA-Z0-9_-]/g, "_") : "";
+    const res = await runAtomicTransactionOnSingleDb({
+      targetDb,
+      prefix,
+      suffix,
+      requestedDate,
+      requestedSlot,
+      facilityName,
+      minFloorSeq,
+      slotCandidates,
+      autoBumpSlot,
+      skipSlotLock,
+      // Use maxAttempts: 1 so SDK never loops 5x with backoff on 429/quota errors
+      maxSdkAttempts: 1,
+      buildRecord,
+    });
 
-        const useLocks = Boolean(!skipSlotLock && facilityName && requestedDate && slotCandidates.length > 0);
-        const batchSlotCount = useLocks ? Math.min(3, slotCandidates.length) : 0;
-        const lockRefsBatch = Array.from({ length: batchSlotCount }, (_, idx) => {
-          const lockId = buildSlotLockId(facilityName, requestedDate, slotCandidates[idx]);
-          return doc(db, "slot_locks", lockId);
-        });
+    if (res.committed) {
+      return res;
+    }
 
-        const readPromises: Promise<any>[] = [transaction.get(counterRef)];
-        if (specDocId) {
-          readPromises.push(transaction.get(doc(db, "dispensary_appointments", specDocId)));
-        }
-        lockRefsBatch.forEach((lRef) => readPromises.push(transaction.get(lRef)));
-
-        const snaps = await Promise.all(readPromises);
-        let cursor = 0;
-        const counterSnap = snaps[cursor++];
-        const specApptSnap = specDocId ? snaps[cursor++] : null;
-        const preFetchedLockSnaps = lockRefsBatch.map(() => snaps[cursor++]);
-
-        // 1A. Resolve exact unused token sequence
-        let counterLast = 0;
-        if (counterSnap.exists()) {
-          const val = Number(counterSnap.data()?.lastSeq);
-          if (!isNaN(val) && val > 0 && val < 200000) {
-            counterLast = val;
-          }
-        }
-
-        let candidateSeq = Math.max(counterLast, dynamicFloor) + 1;
-        let candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
-        let candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-
-        // Use speculative snap if it matches, otherwise run fast existence checks
-        let tokenChecks = 0;
-        if (specDocId && candidateDocId === specDocId && specApptSnap) {
-          if (specApptSnap.exists()) {
-            tokenChecks = 1;
-            candidateSeq++;
-            candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
-            candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-          } else {
-            tokenChecks = -1; // Verified free in Batch 1!
-          }
-        }
-
-        while (tokenChecks >= 0 && tokenChecks < 15) {
-          const apptCheckRef = doc(db, "dispensary_appointments", candidateDocId);
-          const apptCheckSnap = await transaction.get(apptCheckRef);
-          if (!apptCheckSnap.exists()) {
-            break;
-          }
-          tokenChecks++;
-          candidateSeq++;
-          candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
-          candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-        }
-
-        // 1B. Resolve exact slot lock (starting with pre-fetched Batch 1 snaps)
-        let chosenSlot = requestedSlot;
-        let chosenLockRef: any = null;
-        let slotWasBumped = false;
-
-        if (useLocks) {
-          let foundFreeSlot = false;
-          for (let i = 0; i < slotCandidates.length; i++) {
-            const slotCand = slotCandidates[i];
-            const lockRef =
-              i < lockRefsBatch.length
-                ? lockRefsBatch[i]
-                : doc(db, "slot_locks", buildSlotLockId(facilityName, requestedDate, slotCand));
-            const lockSnap =
-              i < preFetchedLockSnaps.length
-                ? preFetchedLockSnaps[i]
-                : await transaction.get(lockRef);
-
-            if (!lockSnap.exists()) {
-              chosenSlot = slotCand;
-              chosenLockRef = lockRef;
-              slotWasBumped = i > 0;
-              foundFreeSlot = true;
-              break;
-            }
-
-            const lockData = lockSnap.data() || {};
-            if (lockData.status === "cancelled") {
-              chosenSlot = slotCand;
-              chosenLockRef = lockRef;
-              slotWasBumped = i > 0;
-              foundFreeSlot = true;
-              break;
-            }
-
-            const linkedToken = String(lockData.tokenNo || lockData.docId || "").trim();
-            if (linkedToken) {
-              const linkedSnap = await transaction.get(doc(db, "dispensary_appointments", linkedToken));
-              const linkedStatus = String(linkedSnap.data()?.status || "").toLowerCase();
-              if (!linkedSnap.exists() || linkedStatus === "cancelled") {
-                chosenSlot = slotCand;
-                chosenLockRef = lockRef;
-                slotWasBumped = i > 0;
-                foundFreeSlot = true;
-                break;
-              }
-            } else {
-              chosenSlot = slotCand;
-              chosenLockRef = lockRef;
-              slotWasBumped = i > 0;
-              foundFreeSlot = true;
-              break;
-            }
-
-            if (!autoBumpSlot) {
-              const err: any = new Error(`Slot ${slotCand} was just booked by another agent.`);
-              err.code = "SLOT_ALREADY_BOOKED";
-              throw err;
-            }
-          }
-
-          if (!foundFreeSlot) {
-            const err: any = new Error(`All upcoming OPD slots at ${facilityName} for ${requestedDate} are booked.`);
-            err.code = "NO_SLOTS_AVAILABLE";
-            throw err;
-          }
-        }
-
-        // --- PHASE 2: ATOMIC COMMIT ---
-        const finalApptRef = doc(db, "dispensary_appointments", candidateDocId);
-        const finalPayload = buildRecord({
-          tokenNo: candidateToken,
-          docId: candidateDocId,
-          seq: candidateSeq,
-          timeSlot: chosenSlot,
-        });
-
-        transaction.set(
-          counterRef,
-          {
-            lastSeq: candidateSeq,
-            lastAssignedToken: candidateToken,
-            updatedAt: Date.now(),
-          },
-          { merge: true }
-        );
-
-        if (chosenLockRef) {
-          transaction.set(chosenLockRef, {
-            tokenNo: candidateToken,
-            docId: candidateDocId,
-            date: requestedDate,
-            timeSlot: chosenSlot,
-            facilityName,
-            status: "active",
-            updatedAt: Date.now(),
-          });
-        }
-
-        transaction.set(finalApptRef, finalPayload, { merge: false });
-
-        return {
-          tokenNo: candidateToken,
-          docId: candidateDocId,
-          seq: candidateSeq,
-          timeSlot: chosenSlot,
-          slotWasBumped,
-          record: finalPayload,
-        };
-      });
-
-      return {
-        committed: true,
-        ...txResult,
-      };
-    } catch (err: any) {
-      if (err?.code === "SLOT_ALREADY_BOOKED" || err?.code === "NO_SLOTS_AVAILABLE") {
-        return {
-          committed: false,
-          tokenNo: "",
-          docId: "",
-          seq: 0,
-          timeSlot: requestedSlot,
-          slotWasBumped: false,
-          errorCode: err.code,
-          errorMessage: err.message,
-        };
-      }
-
-      const isTransientContention =
-        err?.code === "aborted" ||
-        err?.code === "failed-precondition" ||
-        /aborted|contention|retry/i.test(err?.message || "");
-
-      if (isTransientContention && attempt < maxOuterRetries - 1) {
-        await new Promise((r) => setTimeout(r, 40 + Math.floor(Math.random() * 80)));
-        continue;
-      }
-
-      console.warn("commitAtomicAppointment warning:", err?.code, err?.message);
-      return {
-        committed: false,
-        tokenNo: "",
-        docId: "",
-        seq: 0,
-        timeSlot: requestedSlot,
-        slotWasBumped: false,
-        errorCode: err?.code || "TX_FAILED",
-        errorMessage: err?.message || "Transaction failed",
-      };
+    lastResult = res;
+    if (!res.shouldFailover) {
+      return res;
     }
   }
 
-  return {
-    committed: false,
-    tokenNo: "",
-    docId: "",
-    seq: 0,
-    timeSlot: requestedSlot,
-    slotWasBumped: false,
-    errorCode: "TX_RETRY_EXHAUSTED",
-    errorMessage: "Could not acquire transaction after retries.",
-  };
+  return (
+    lastResult || {
+      committed: false,
+      tokenNo: "",
+      docId: "",
+      seq: 0,
+      timeSlot: requestedSlot,
+      slotWasBumped: false,
+      errorCode: "ALL_DBS_EXHAUSTED",
+      errorMessage: "All configured booking databases unavailable or quota-limited.",
+    }
+  );
 }

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
 import { collection, doc, getDoc, getDocs, setDoc, runTransaction, query, orderBy, limit as firestoreLimit, updateDoc, deleteDoc, deleteField, where } from "firebase/firestore";
-import { bookingDb } from "@/lib/firebase";
+import { bookingDb, getOldBookingDb, getFirestoreDb } from "@/lib/firebase";
+import { isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError } from "@/lib/atomicBooking";
 import { validateApiKey, corsHeaders } from "@/lib/apiKeyAuth";
 import { createDispensaryNotification } from "@/lib/notificationService";
 import { extractIpNumber } from "@/lib/appointmentTypes";
@@ -253,9 +254,15 @@ export async function POST(request: NextRequest) {
       caseId: body.caseId || body.case_ref || null,
     };
 
-    // Save in Firestore dispensary_appointments with collision and status progression protection
+    // Save in Firestore dispensary_appointments with collision, quota failover, and status progression protection
+    const writeDb =
+      [bookingDb, getOldBookingDb(), getFirestoreDb()].find((d) => d && !isDbQuotaExhausted(d)) ||
+      getOldBookingDb() ||
+      getFirestoreDb() ||
+      bookingDb;
+
     let targetDocId = docId;
-    let targetRef = doc(bookingDb, "dispensary_appointments", targetDocId);
+    let targetRef = doc(writeDb, "dispensary_appointments", targetDocId);
     let skipPrimaryWrite = false;
     try {
       const existingSnap = await getDoc(targetRef);
@@ -274,26 +281,30 @@ export async function POST(request: NextRequest) {
         if (isDifferentPatient && !body._skipCollisionRealloc) {
           // Collision: Do NOT overwrite the existing patient!
           // Atomically allocate a new canonical ESI token via counters/bookingSequence
-          const counterRef = doc(bookingDb, "counters", "bookingSequence");
-          const txAlloc = await runTransaction(bookingDb, async (tx) => {
-            const cSnap = await tx.get(counterRef);
-            let nextSeq = cSnap.exists() ? (Number(cSnap.data()?.lastSeq || 0) + 1) : 38201;
-            let candToken = `ESI-${String(nextSeq).padStart(6, "0")}-${suffix}`;
-            let candId = candToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-            let checks = 0;
-            while (checks < 10) {
-              const checkSnap = await tx.get(doc(bookingDb, "dispensary_appointments", candId));
-              if (!checkSnap.exists()) break;
-              checks++;
-              nextSeq++;
-              candToken = `ESI-${String(nextSeq).padStart(6, "0")}-${suffix}`;
-              candId = candToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-            }
-            tx.set(counterRef, { lastSeq: nextSeq, lastAssignedToken: candToken, updatedAt: Date.now() }, { merge: true });
-            return { newToken: candToken, newDocId: candId };
-          });
+          const counterRef = doc(writeDb, "counters", "bookingSequence");
+          const txAlloc = await runTransaction(
+            writeDb,
+            async (tx) => {
+              const cSnap = await tx.get(counterRef);
+              let nextSeq = cSnap.exists() ? (Number(cSnap.data()?.lastSeq || 0) + 1) : 38201;
+              let candToken = `ESI-${String(nextSeq).padStart(6, "0")}-${suffix}`;
+              let candId = candToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+              let checks = 0;
+              while (checks < 10) {
+                const checkSnap = await tx.get(doc(writeDb, "dispensary_appointments", candId));
+                if (!checkSnap.exists()) break;
+                checks++;
+                nextSeq++;
+                candToken = `ESI-${String(nextSeq).padStart(6, "0")}-${suffix}`;
+                candId = candToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+              }
+              tx.set(counterRef, { lastSeq: nextSeq, lastAssignedToken: candToken, updatedAt: Date.now() }, { merge: true });
+              return { newToken: candToken, newDocId: candId };
+            },
+            { maxAttempts: 1 }
+          );
           targetDocId = txAlloc.newDocId;
-          targetRef = doc(bookingDb, "dispensary_appointments", targetDocId);
+          targetRef = doc(writeDb, "dispensary_appointments", targetDocId);
           appointmentPayload.id = targetDocId;
           appointmentPayload.tokenNo = txAlloc.newToken;
           appointmentPayload.referenceNo = txAlloc.newToken;
@@ -320,9 +331,23 @@ export async function POST(request: NextRequest) {
           }
         }
       }
-    } catch (_) {}
+    } catch (rwErr: any) {
+      if (isQuotaOrRateLimitError(rwErr)) markDbQuotaExhausted(writeDb);
+    }
     if (!skipPrimaryWrite) {
-      await setDoc(targetRef, appointmentPayload, { merge: true });
+      try {
+        await setDoc(targetRef, appointmentPayload, { merge: true });
+      } catch (setErr: any) {
+        if (isQuotaOrRateLimitError(setErr)) {
+          markDbQuotaExhausted(writeDb);
+          const backupDb = getOldBookingDb() || getFirestoreDb();
+          if (backupDb && backupDb !== writeDb) {
+            await setDoc(doc(backupDb, "dispensary_appointments", targetDocId), appointmentPayload, { merge: true }).catch(() => {});
+          }
+        } else {
+          throw setErr;
+        }
+      }
     }
 
     // Real-time notification delivered to the Receptionist of that dispensary

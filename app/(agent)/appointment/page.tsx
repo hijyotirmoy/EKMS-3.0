@@ -53,7 +53,7 @@ import {
 import { toast } from "sonner";
 import { logSystemActivity } from "@/lib/activityLogger";
 import { getBookingDb, getOldBookingDb, getFirestoreDb, getSecondaryBookingDb, setBookingFailoverActive } from "@/lib/firebase";
-import { commitAtomicAppointment } from "@/lib/atomicBooking";
+import { commitAtomicAppointment, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
 import { collection, onSnapshot, query, orderBy, limit, doc, setDoc, deleteDoc, getDoc, getDocs, runTransaction, where } from "firebase/firestore";
 import {
   isSlotInPast,
@@ -928,7 +928,14 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     let unsubDispDocs: (() => void) | null = null;
 
     try {
-      const bDb = getBookingDb() || getFirestoreDb();
+      const primaryDb = getBookingDb();
+      const oldDb = getOldBookingDb();
+      const triageDb = getFirestoreDb();
+      const bDb =
+        [primaryDb, oldDb, triageDb].find((d) => d && !isDbQuotaExhausted(d)) ||
+        oldDb ||
+        triageDb ||
+        primaryDb;
       if (bDb) {
         unsubAvail = onSnapshot(collection(bDb, "doctor_availability"), (snap) => {
           const list: any[] = [];
@@ -1097,7 +1104,14 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     let unsubDeletions: (() => void) | null = null;
 
     try {
-      const bDb = getBookingDb() || getFirestoreDb();
+      const primaryDb = getBookingDb();
+      const oldDb = getOldBookingDb();
+      const triageDb = getFirestoreDb();
+      const bDb =
+        [primaryDb, oldDb, triageDb].find((d) => d && !isDbQuotaExhausted(d)) ||
+        oldDb ||
+        triageDb ||
+        primaryDb;
       if (bDb) {
         // Real-time deletion sync across all devices / agent accounts
         unsubDeletions = onSnapshot(doc(bDb, "system_sync", "deletions"), (delSnap) => {
@@ -1217,11 +1231,9 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
           },
           (err: any) => {
             console.warn("Live ekmsbooking sync warning:", err);
-            const isQuota =
-              err?.code === "resource-exhausted" ||
-              /quota|exhausted|limit/i.test(err?.message || "");
-            if (isQuota) {
+            if (isQuotaOrRateLimitError(err)) {
               console.warn("⚡ Primary ekmsbooking quota reached! Activating Secondary Database failover...");
+              markDbQuotaExhausted(bDb);
               setBookingFailoverActive(true);
             }
             setLoading(false);
@@ -2277,10 +2289,16 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
       let appointmentDocId = "";
       let payload: any = null;
       let alreadyCommittedToPrimary = false;
+      let committedDbProject = "";
 
-      if (bDb) {
+      const oldDb = getOldBookingDb();
+      const tDb = getFirestoreDb();
+      const sDb = getSecondaryBookingDb();
+
+      if (bDb || oldDb) {
         const atomicRes = await commitAtomicAppointment({
-          db: bDb,
+          db: bDb || oldDb,
+          fallbackDbs: [oldDb, tDb, sDb].filter(Boolean),
           prefix: "ESI",
           suffix,
           requestedDate: targetDate,
@@ -2302,6 +2320,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
           appointmentDocId = atomicRes.docId;
           payload = atomicRes.record;
           alreadyCommittedToPrimary = true;
+          committedDbProject = atomicRes.committedDb || "";
           if (atomicRes.slotWasBumped) {
             toast.info(`Slot ${targetSlot} was just booked simultaneously. Assigned next available slot: ${atomicRes.timeSlot}`);
           }
@@ -2315,27 +2334,29 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         payload = buildManualPayload({ tokenNo: unifiedToken, docId: appointmentDocId, timeSlot: targetSlot });
       }
 
-      // 1. Direct write to ekmsbooking only if atomic transaction did not already commit it
-      if (!alreadyCommittedToPrimary && bDb) {
+      // 1. Direct write to primary bDb only if not already committed there and not quota-exhausted
+      const bKey = getDbProjectKey(bDb);
+      if (bDb && !isDbQuotaExhausted(bDb) && (!alreadyCommittedToPrimary || (committedDbProject && bKey !== committedDbProject))) {
         try {
           await setDoc(doc(bDb, "dispensary_appointments", appointmentDocId), payload, { merge: true });
-        } catch (bErr) {
-          console.warn("Direct bookingDb save notice:", bErr);
+        } catch (bErr: any) {
+          if (isQuotaOrRateLimitError(bErr)) markDbQuotaExhausted(bDb);
+          else console.warn("Direct bookingDb save notice:", bErr);
         }
       }
 
       // 2. Direct write to Safety Backup ekmsbooking & Secondary DB & Primary Triage database
       try {
-        const oldDb = getOldBookingDb();
-        if (oldDb) {
+        const oldKey = getDbProjectKey(oldDb);
+        if (oldDb && !isDbQuotaExhausted(oldDb) && (!alreadyCommittedToPrimary || (committedDbProject && oldKey !== committedDbProject))) {
           await setDoc(doc(oldDb, "dispensary_appointments", appointmentDocId), payload, { merge: true });
         }
-        const sDb = getSecondaryBookingDb();
-        if (sDb) {
-          await setDoc(doc(sDb, "dispensary_appointments", appointmentDocId), payload, { merge: true });
+        const sKey = getDbProjectKey(sDb);
+        if (sDb && !isDbQuotaExhausted(sDb) && (!alreadyCommittedToPrimary || (committedDbProject && sKey !== committedDbProject))) {
+          await setDoc(doc(sDb, "dispensary_appointments", appointmentDocId), payload, { merge: true }).catch(() => {});
         }
-        const tDb = getFirestoreDb();
-        if (tDb) {
+        const tKey = getDbProjectKey(tDb);
+        if (tDb && !isDbQuotaExhausted(tDb) && (!alreadyCommittedToPrimary || (committedDbProject && tKey !== committedDbProject))) {
           await setDoc(doc(tDb, "dispensary_appointments", appointmentDocId), payload, { merge: true });
         }
       } catch (tErr) {

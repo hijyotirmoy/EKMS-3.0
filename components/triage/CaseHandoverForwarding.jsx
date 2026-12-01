@@ -40,9 +40,9 @@ import {
   BadgeCheck,
 } from "lucide-react";
 import { toast } from "sonner";
-import { getFirestoreDb, getBookingDb, getOldBookingDb, auth } from "@/lib/firebase";
-import { commitAtomicAppointment } from "@/lib/atomicBooking";
-import { doc, setDoc, getDoc, getDocs, where, collection, onSnapshot, query, runTransaction } from "firebase/firestore";
+import { getFirestoreDb, getBookingDb, getOldBookingDb, getSecondaryBookingDb, setBookingFailoverActive, auth } from "@/lib/firebase";
+import { commitAtomicAppointment, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
+import { doc, setDoc, getDoc, getDocs, where, collection, onSnapshot, query, orderBy, limit as firestoreLimit, runTransaction } from "firebase/firestore";
 import {
   isSlotInPast,
   getFirstAvailableSlot,
@@ -700,9 +700,22 @@ export function CaseHandoverForwarding({
     let unsubBooking = null;
 
     try {
-      const bDb = getBookingDb() || getFirestoreDb();
-      if (bDb) {
-        const q = query(collection(bDb, "dispensary_appointments"));
+      const primaryDb = getBookingDb();
+      const oldDb = getOldBookingDb();
+      const triageDb = getFirestoreDb();
+      const listenDb =
+        [primaryDb, oldDb, triageDb].find((d) => d && !isDbQuotaExhausted(d)) ||
+        oldDb ||
+        triageDb ||
+        primaryDb;
+
+      const subscribeAppointments = (targetDb, allowFallback = true) => {
+        if (!targetDb) return;
+        const q = query(
+          collection(targetDb, "dispensary_appointments"),
+          orderBy("createdAt", "desc"),
+          firestoreLimit(200)
+        );
         unsubBooking = onSnapshot(
           q,
           (snap) => {
@@ -716,9 +729,27 @@ export function CaseHandoverForwarding({
             setExistingAppointments(list);
             setCachedAppointments(list);
           },
-          () => {}
+          (err) => {
+            if (isQuotaOrRateLimitError(err)) {
+              markDbQuotaExhausted(targetDb);
+              if (targetDb === primaryDb) {
+                setBookingFailoverActive?.(true);
+              }
+              if (allowFallback) {
+                const nextDb = [oldDb, triageDb].find(
+                  (d) => d && d !== targetDb && !isDbQuotaExhausted(d)
+                );
+                if (nextDb) {
+                  unsubBooking?.();
+                  subscribeAppointments(nextDb, false);
+                }
+              }
+            }
+          }
         );
-      }
+      };
+
+      subscribeAppointments(listenDb, true);
     } catch (_) {}
 
     // Fallback sync via API only if cache was empty
@@ -798,9 +829,16 @@ export function CaseHandoverForwarding({
     let unsubDispDocs = null;
 
     try {
-      const bDb = getBookingDb() || getFirestoreDb();
+      const primaryDb = getBookingDb();
+      const oldDb = getOldBookingDb();
+      const bDb =
+        (primaryDb && !isDbQuotaExhausted(primaryDb) ? primaryDb : null) ||
+        oldDb ||
+        getFirestoreDb();
       if (bDb) {
-        unsubAvail = onSnapshot(collection(bDb, "doctor_availability"), (snap) => {
+        unsubAvail = onSnapshot(
+          collection(bDb, "doctor_availability"),
+          (snap) => {
           const list = [];
           snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
           setDoctorAvailabilityRecords(list);
@@ -832,10 +870,15 @@ export function CaseHandoverForwarding({
               return merged;
             });
           }
+        },
+        (err) => {
+          if (isQuotaOrRateLimitError(err)) markDbQuotaExhausted(bDb);
         });
 
         // Listen to dispensary_doctors in booking database
-        unsubDispDocs = onSnapshot(collection(bDb, "dispensary_doctors"), (snap) => {
+        unsubDispDocs = onSnapshot(
+          collection(bDb, "dispensary_doctors"),
+          (snap) => {
           const docs = [];
           snap.forEach((d) => {
             const data = d.data();
@@ -855,6 +898,9 @@ export function CaseHandoverForwarding({
               return merged;
             });
           }
+        },
+        (err) => {
+          if (isQuotaOrRateLimitError(err)) markDbQuotaExhausted(bDb);
         });
       }
     } catch (_) {}
@@ -2797,12 +2843,15 @@ ${historySection}`;
       let appointmentDocId = "";
       let appointmentRecord = null;
       let alreadyCommittedToPrimary = false;
+      let committedDbProject = "";
 
       const bDbPrimary = getBookingDb();
+      const oldDbPrimary = getOldBookingDb();
       const isModifyingExisting = Boolean(bookedAppointment?.tokenNo);
-      if (bDbPrimary && !isModifyingExisting) {
+      if ((bDbPrimary || oldDbPrimary) && !isModifyingExisting) {
         const atomicRes = await commitAtomicAppointment({
-          db: bDbPrimary,
+          db: bDbPrimary || oldDbPrimary,
+          fallbackDbs: [oldDbPrimary, getFirestoreDb(), getSecondaryBookingDb()].filter(Boolean),
           prefix,
           suffix,
           requestedDate: apptDate,
@@ -2826,6 +2875,7 @@ ${historySection}`;
           activeSlotToBook = atomicRes.timeSlot;
           appointmentRecord = atomicRes.record;
           alreadyCommittedToPrimary = true;
+          committedDbProject = atomicRes.committedDb || "";
           if (atomicRes.slotWasBumped) {
             setApptTimeSlot(atomicRes.timeSlot);
             toast.info(`Selected slot was just claimed simultaneously. Auto-assigned next slot: ${atomicRes.timeSlot}`);
@@ -3041,35 +3091,44 @@ ${historySection}`;
           : `OPD Appointment booked! Reference No: ${unifiedReferenceNo} generated successfully.`
       );
 
-      // Fast non-blocking parallel background sync to all DBs
+      // Fast non-blocking parallel background sync to all healthy DBs
       const syncTasks = [];
-      if (!alreadyCommittedToPrimary) {
-        try {
-          const bDb = getBookingDb();
-          if (bDb) {
-            syncTasks.push(
-              setDoc(doc(bDb, "dispensary_appointments", appointmentDocId), appointmentRecord, { merge: true })
-                .catch((e) => console.warn("bDb setDoc notice:", e?.message))
-            );
-          }
-        } catch (e) {}
-      }
+      try {
+        const bDb = getBookingDb();
+        const bKey = getDbProjectKey(bDb);
+        if (bDb && !isDbQuotaExhausted(bDb) && (!alreadyCommittedToPrimary || (committedDbProject && bKey !== committedDbProject))) {
+          syncTasks.push(
+            setDoc(doc(bDb, "dispensary_appointments", appointmentDocId), appointmentRecord, { merge: true })
+              .catch((e) => {
+                if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(bDb);
+                else console.warn("bDb setDoc notice:", e?.message);
+              })
+          );
+        }
+      } catch (e) {}
       try {
         const oldDb = getOldBookingDb();
-        if (oldDb) {
+        const oldKey = getDbProjectKey(oldDb);
+        if (oldDb && !isDbQuotaExhausted(oldDb) && (!alreadyCommittedToPrimary || (committedDbProject && oldKey !== committedDbProject))) {
           syncTasks.push(
             setDoc(doc(oldDb, "dispensary_appointments", appointmentDocId), appointmentRecord, { merge: true })
-              .catch((e) => console.warn("oldDb safety backup setDoc notice:", e?.message))
+              .catch((e) => {
+                if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(oldDb);
+                else console.warn("oldDb safety backup setDoc notice:", e?.message);
+              })
           );
         }
       } catch (e) {}
       try {
         const tDb = getFirestoreDb();
-        if (tDb) {
-          syncTasks.push(
-            setDoc(doc(tDb, "dispensary_appointments", appointmentDocId), appointmentRecord, { merge: true })
-              .catch((e) => console.warn("tDb setDoc notice:", e?.message))
-          );
+        const tKey = getDbProjectKey(tDb);
+        if (tDb && !isDbQuotaExhausted(tDb)) {
+          if (!alreadyCommittedToPrimary || (committedDbProject && tKey !== committedDbProject)) {
+            syncTasks.push(
+              setDoc(doc(tDb, "dispensary_appointments", appointmentDocId), appointmentRecord, { merge: true })
+                .catch((e) => console.warn("tDb setDoc notice:", e?.message))
+            );
+          }
           if (primaryTarget && fullCasePayload) {
             syncTasks.push(
               setDoc(doc(tDb, "cases", primaryTarget), fullCasePayload, { merge: true })
@@ -3178,7 +3237,7 @@ ${historySection}`;
         const appointmentDocId = tokenToCancel.replace(/[^a-zA-Z0-9_-]/g, "_");
 
         const bDb = getBookingDb();
-        if (bDb) {
+        if (bDb && !isDbQuotaExhausted(bDb)) {
           await setDoc(
             doc(bDb, "dispensary_appointments", appointmentDocId),
             {
@@ -3187,7 +3246,22 @@ ${historySection}`;
               cancellationReason: "Cancelled in EKMS Triage",
             },
             { merge: true }
-          );
+          ).catch((e) => {
+            if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(bDb);
+          });
+        }
+
+        const oldDb = getOldBookingDb();
+        if (oldDb && !isDbQuotaExhausted(oldDb)) {
+          await setDoc(
+            doc(oldDb, "dispensary_appointments", appointmentDocId),
+            {
+              status: "cancelled",
+              cancelledAt: new Date().toISOString(),
+              cancellationReason: "Cancelled in EKMS Triage",
+            },
+            { merge: true }
+          ).catch(() => {});
         }
 
         const tDb = getFirestoreDb();
