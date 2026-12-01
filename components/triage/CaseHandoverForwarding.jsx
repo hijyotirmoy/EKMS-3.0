@@ -57,6 +57,8 @@ import {
   OPERATING_HOURS_LABEL,
   isLunchSlot,
   isSlotReserved,
+  areFacilitiesMatching,
+  areSlotsMatching,
   checkDispensaryDoctorAvailability,
 } from "@/lib/slotTiming";
 import {
@@ -1718,9 +1720,9 @@ ${historySection}`;
           id: primaryTarget,
           case_ref: primaryTarget,
           caller_id: activeCallerId || result?.caller_id,
-          agent_id: activeAgent?.agentId || result?.agent_id || "",
-          agent_name: activeAgentName || result?.agent_name || "Agent",
-          agent_email: activeAgent?.email || result?.agent_email || null,
+          agent_id: currentAgent?.agentId || result?.agent_id || "",
+          agent_name: currentAgentName || result?.agent_name || "Agent",
+          agent_email: currentAgent?.email || result?.agent_email || null,
           intake: {
             caller_name: editData?.callerName || result?.intake?.caller_name || result?.intake?.patientName,
             phone: editData?.phone || result?.intake?.phone,
@@ -1732,18 +1734,18 @@ ${historySection}`;
             district: editData?.district || "",
             city: editData?.landmark || effectiveLoc?.address || "",
             source_app: "console",
-            agent_id: activeAgent?.agentId || result?.agent_id || "",
-            agent_name: activeAgentName || result?.agent_name || "Agent",
-            agent_email: activeAgent?.email || result?.agent_email || null,
+            agent_id: currentAgent?.agentId || result?.agent_id || "",
+            agent_name: currentAgentName || result?.agent_name || "Agent",
+            agent_email: currentAgent?.email || result?.agent_email || null,
           },
           triage: result?.triage || forwardPayload.triage || {},
           resolved_location: result?.resolved_location || effectiveLoc,
           nearest_facilities: result?.nearest_facilities || [],
-          booked_appointment: newBooking || bookedAppointment || null,
+          booked_appointment: bookedAppointment || null,
           is_forwarded: true,
-          status: (newBooking || bookedAppointment) ? "booked" : "forwarded",
-          booking_status: (newBooking || bookedAppointment) ? "booked" : "forwarded",
-          has_appointment: Boolean(newBooking || bookedAppointment),
+          status: bookedAppointment ? "booked" : "forwarded",
+          booking_status: bookedAppointment ? "booked" : "forwarded",
+          has_appointment: Boolean(bookedAppointment),
           created_at: new Date().toISOString(),
           ...forwardPayload,
         };
@@ -2362,7 +2364,7 @@ ${historySection}`;
     if (bookingLockRef.current || isBookingSubmitting) {
       return;
     }
-    if (bookedAppointment?.tokenNo && !isRescheduling) {
+    if (bookedAppointment?.tokenNo && showTokenSuccess) {
       toast.info(`Appointment is already booked with Token: ${bookedAppointment.tokenNo}. Use Reschedule to change.`);
       return;
     }
@@ -2836,7 +2838,8 @@ ${historySection}`;
       let alreadyCommittedToPrimary = false;
 
       const bDbPrimary = getBookingDb();
-      if (bDbPrimary && !isRescheduling) {
+      const isModifyingExisting = Boolean(bookedAppointment?.tokenNo);
+      if (bDbPrimary && !isModifyingExisting) {
         const atomicRes = await commitAtomicAppointment({
           db: bDbPrimary,
           prefix,
@@ -4993,7 +4996,7 @@ ${historySection}`;
                       ) : null}
 
                       {/* Wide, Clean & Readable 3-Minute Slot Grid */}
-                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-1.5 border border-border/50 rounded-xl p-2.5 bg-background/50 max-h-[320px] overflow-y-auto">
+                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-1.5 border border-border/50 rounded-xl p-2 bg-background/50 max-h-[240px] overflow-y-auto">
                         {ALL_OPD_TIME_SLOTS.map((slot) => {
                           const isLunch = isLunchSlot(slot);
                           const isWeekend = isWeekendOrHoliday(apptDate);
