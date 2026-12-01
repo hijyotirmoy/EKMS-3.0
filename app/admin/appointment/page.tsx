@@ -326,9 +326,28 @@ export default function AdminManageAppointmentPage() {
                 const filtered = prev.filter((a) => {
                   const id = String(a.id || "").trim();
                   const tok = String(a.tokenNo || "").trim();
-                  if (deletedAppointmentKeys.has(id) || deletedAppointmentKeys.has(id.toUpperCase())) return false;
-                  if (deletedAppointmentKeys.has(tok) || deletedAppointmentKeys.has(tok.toUpperCase())) return false;
-                  return true;
+                  const isFlagged =
+                    deletedAppointmentKeys.has(id) ||
+                    deletedAppointmentKeys.has(id.toUpperCase()) ||
+                    deletedAppointmentKeys.has(tok) ||
+                    deletedAppointmentKeys.has(tok.toUpperCase());
+                  if (!isFlagged) return true;
+
+                  const activeStatus = String(a.status || "").toLowerCase();
+                  const hasClinicalActivity =
+                    a.receptionCheckedInAt ||
+                    a.visitedAt ||
+                    a.doctorConsultedAt ||
+                    activeStatus === "with_doctor" ||
+                    activeStatus === "completed" ||
+                    activeStatus === "visited" ||
+                    activeStatus === "scheduled";
+
+                  if (hasClinicalActivity && activeStatus !== "cancelled") {
+                    unmarkAppointmentDeleted([id, tok]);
+                    return true;
+                  }
+                  return false;
                 });
                 setCachedAppointments(filtered);
                 return filtered;
