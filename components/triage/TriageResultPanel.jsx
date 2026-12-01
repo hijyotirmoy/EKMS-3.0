@@ -1859,122 +1859,115 @@ export const TriageResultPanel = ({
             {computedSummaryEn}
           </p>
 
-          {/* Unified Clinical Assessment & Action items directly inside Triage outcome panel */}
-          <div className="mt-5 space-y-4 pt-1">
+          {/* Unified Clinical Assessment & Action items directly inside Triage outcome panel (Clean & Flat, no boxes) */}
+          <div className="mt-4 space-y-3 border-t border-border/60 pt-3">
 
-            {/* 1. Clinical Assessment Overview Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              <div className="rounded-lg bg-background/95 dark:bg-slate-900 p-2.5 border border-border shadow-2xs">
-                <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-0.5">
+            {/* 1. Clinical Assessment Overview (Flat 2-column grid without boxes, bold titles & regular answers) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
+              <div>
+                <span className="text-[11px] uppercase font-bold tracking-wider text-foreground block">
                   {isNonClinical ? "Enquiry Type" : "Chief Complaint"}
                 </span>
                 {isNonClinical ? (
-                  <span className="font-bold text-foreground text-sm">
+                  <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
                     {nonClinEnquiryType}
                   </span>
                 ) : callerProblems && callerProblems.length > 1 ? (
-                  <div className="space-y-1 mt-0.5">
+                  <div className="space-y-0.5 mt-0.5">
                     {callerProblems.map((prob, idx) => (
-                      <div key={idx} className="flex items-center gap-1.5 font-bold text-foreground text-xs sm:text-sm">
+                      <div key={idx} className="flex items-center gap-1.5 font-normal text-foreground/90 text-xs sm:text-sm">
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
                         <span>{prob}</span>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <span className="font-bold text-foreground text-sm">
+                  <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
                     {primaryComplaint}
                   </span>
                 )}
               </div>
 
-              <div className="rounded-lg bg-background/95 dark:bg-slate-900 p-2.5 border border-border shadow-2xs">
-                <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-0.5">
+              <div>
+                <span className="text-[11px] uppercase font-bold tracking-wider text-foreground block">
                   {isNonClinical ? "Chief Complaint / Issue" : "Assessed Severity & Duration"}
                 </span>
-                <span className="font-bold text-foreground text-sm">
+                <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
                   {isNonClinical ? nonClinChiefIssue : severityAndDuration}
                 </span>
               </div>
+
+              {!isNonClinical && detectedComorbidities ? (
+                <div>
+                  <span className="text-[11px] uppercase font-bold tracking-wider text-foreground block">
+                    Comorbidity
+                  </span>
+                  <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
+                    {detectedComorbidities}
+                  </span>
+                </div>
+              ) : null}
+
+              {!isNonClinical && detectedAssociated && detectedAssociated.length > 0 ? (
+                <div>
+                  <span className="text-[11px] uppercase font-bold tracking-wider text-foreground block">
+                    Associated Symptoms
+                  </span>
+                  <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
+                    {Array.isArray(detectedAssociated) ? detectedAssociated.join(", ") : detectedAssociated}
+                  </span>
+                </div>
+              ) : null}
             </div>
 
-            {!isNonClinical && (detectedComorbidities || (detectedAssociated && detectedAssociated.length > 0)) && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                {detectedComorbidities ? (
-                  <div className="rounded-lg bg-background/95 dark:bg-slate-900 p-2.5 border border-border shadow-2xs">
-                    <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-0.5">
-                      Comorbidity
-                    </span>
-                    <span className="font-semibold text-foreground text-xs sm:text-sm">
-                      {detectedComorbidities}
-                    </span>
-                  </div>
-                ) : null}
-                {detectedAssociated && detectedAssociated.length > 0 ? (
-                  <div className="rounded-lg bg-background/95 dark:bg-slate-900 p-2.5 border border-border shadow-2xs">
-                    <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-0.5">
-                      Associated Symptoms
-                    </span>
-                    <span className="font-semibold text-foreground text-xs sm:text-sm">
-                      {Array.isArray(detectedAssociated) ? detectedAssociated.join(", ") : detectedAssociated}
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-            )}
-
-            {/* 2. Red Flags Box OR Non-Clinical Remarks Box */}
+            {/* 2. Red Flags OR Non-Clinical Remarks (Clean flat section, bold title & regular answers) */}
             {isNonClinical ? (
               nonClinRemarks && nonClinRemarks.trim() ? (
                 <div
-                  className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/30 p-3.5 shadow-2xs"
+                  className="border-t border-border/60 pt-2.5"
                   data-testid="non-clinical-remarks-box"
                 >
                   <div className="mb-1 flex items-center justify-between">
-                    <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-900 dark:text-indigo-300">
-                      <FileText className="h-4 w-4 text-indigo-600" />
+                    <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                      <FileText className="h-3.5 w-3.5 text-indigo-600" />
                       Remarks / Action Taken
                     </p>
-                    <span className="rounded px-1.5 py-0.5 text-[10px] font-black uppercase bg-indigo-600 text-white">
+                    <span className="rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase bg-indigo-600 text-white">
                       Note
                     </span>
                   </div>
-                  <p className="text-xs sm:text-sm font-semibold text-indigo-950 dark:text-indigo-200 whitespace-pre-line">
+                  <p className="text-xs sm:text-sm font-normal text-foreground/90 whitespace-pre-line">
                     {nonClinRemarks}
                   </p>
                 </div>
               ) : null
             ) : (
               <div
-                className={`rounded-xl border p-3.5 shadow-2xs ${
-                  allRedFlags.length > 0
-                    ? "border-red-300 bg-rose-50/90 dark:bg-rose-950/40"
-                    : "border-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/30"
-                }`}
+                className="border-t border-border/60 pt-2.5"
                 data-testid="triage-red-flags-box"
               >
-                <div className="mb-2 flex items-center justify-between">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
                   <p
-                    className={`flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider ${
+                    className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${
                       allRedFlags.length > 0
                         ? "text-red-700 dark:text-red-400"
-                        : "text-emerald-800 dark:text-emerald-300"
+                        : "text-emerald-700 dark:text-emerald-300"
                     }`}
                   >
                     {allRedFlags.length > 0 ? (
                       <>
-                        <ShieldAlert className="h-4 w-4 text-red-600" />
+                        <ShieldAlert className="h-3.5 w-3.5 text-red-600" />
                         Clinical Red Flags Detected ({allRedFlags.length} points)
                       </>
                     ) : (
                       <>
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                         Clinical Red Flags Assessment
                       </>
                     )}
                   </p>
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-black uppercase ${
+                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
                       allRedFlags.length > 0
                         ? "bg-red-600 text-white"
                         : "bg-emerald-600 text-white"
@@ -1986,22 +1979,22 @@ export const TriageResultPanel = ({
 
                 {allRedFlags.length > 0 ? (
                   <ul
-                    className="space-y-1.5 text-xs sm:text-sm text-red-950 dark:text-red-200"
+                    className="space-y-1 text-xs sm:text-sm text-red-700 dark:text-red-300"
                     data-testid="triage-red-flags-list"
                   >
                     {allRedFlags.map((flag, idx) => (
                       <li
                         key={idx}
-                        className="flex items-start gap-2 py-0.5 text-red-950 dark:text-red-200"
+                        className="flex items-start gap-2"
                       >
                         <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-red-600" />
-                        <span className="font-semibold leading-snug">{flag}</span>
+                        <span className="font-normal leading-snug">{flag}</span>
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <div className="flex items-center gap-2 py-1 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <div className="flex items-center gap-1.5 text-xs font-normal text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                     <span>No acute red-flag hemodynamic signs detected from caller inquiry.</span>
                   </div>
                 )}
@@ -2009,7 +2002,7 @@ export const TriageResultPanel = ({
             )}
 
             {/* 3. All 6 Referral & Forwarding Options (Horizontal responsive grid replacing separate boxes & Decision Switcher) */}
-            <div className="space-y-2.5">
+            <div className="space-y-2.5 border-t border-border/60 pt-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-black uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                   <SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
@@ -2051,39 +2044,6 @@ export const TriageResultPanel = ({
                     )
                   );
 
-                  const getCompactBoxSentence = (dirItem) => {
-                    if (dirItem.id === "CALL_108") {
-                      return "Immediate 108 emergency ambulance dispatch.";
-                    }
-                    if (dirItem.id === "ESIC_HOSPITAL") {
-                      return nearestEsic
-                        ? `${nearestEsic.name} (${nearestEsic.distance_km != null ? `${nearestEsic.distance_km} km` : "<15km"}) for hospital care.`
-                        : "Nearest ESIC Hospital for clinical evaluation.";
-                    }
-                    if (dirItem.id === "DIST_HOSPITAL") {
-                      return nearestDistHosp
-                        ? `${nearestDistHosp.name} (${nearestDistHosp.distance_km != null ? `${nearestDistHosp.distance_km} km` : "nearest"}) for public care.`
-                        : "Govt District Hospital for public healthcare.";
-                    }
-                    if (dirItem.id === "TIE_UP_FACILITY") {
-                      return nearestTieUp
-                        ? `${nearestTieUp.name} (${nearestTieUp.distance_km != null ? `${nearestTieUp.distance_km} km` : "nearest"}) for cashless care.`
-                        : "Empanelled Tie-Up hospital for care.";
-                    }
-                    if (dirItem.id === "TELE_104") {
-                      return "104 Health Helpline doctor on call.";
-                    }
-                    if (dirItem.id === "ESIS_DISPENSARY") {
-                      const acceptingDisp = dynamicFacilities.find((f) => isDispensary(f) && isFacilityAccepting(f));
-                      return acceptingDisp
-                        ? `${acceptingDisp.name}${acceptingDisp.distance_km != null ? ` (${formatApproxKm(acceptingDisp.distance_km)} km)` : ""}`
-                        : "Nearest ESIS Dispensary for doctor consultation.";
-                    }
-                    return dirItem.summary || dirItem.category;
-                  };
-
-                  const compactSentence = getCompactBoxSentence(dir);
-
                   return (
                     <button
                       key={dir.id}
@@ -2105,7 +2065,7 @@ export const TriageResultPanel = ({
                         setManualDirectiveId(dir.id);
                         onDirectiveChange?.(dir.id);
                       }}
-                      className={`group relative rounded-xl p-3 text-left transition-all duration-200 border flex flex-col justify-between gap-2 shadow-2xs ${
+                      className={`group relative rounded-xl px-3 py-2.5 text-left transition-all duration-200 border flex items-center justify-between gap-2 shadow-2xs ${
                         isSelected
                           ? `${dir.badgeColor} ring-2 ring-offset-1 ring-current shadow-md scale-[1.01] cursor-default`
                           : isLockedOther
@@ -2113,67 +2073,44 @@ export const TriageResultPanel = ({
                           : "bg-background/95 dark:bg-slate-900 border-border/80 hover:bg-secondary/70 hover:border-foreground/30 text-foreground hover:shadow-xs cursor-pointer"
                       }`}
                     >
-                      {/* Top row: Label and Badges */}
-                      <div className="flex items-center justify-between gap-1.5 w-full">
-                        <span
-                          className={`text-[10px] font-bold uppercase tracking-wider ${
-                            isSelected ? "text-white/90" : "text-muted-foreground"
+                      {/* Main Title Row with Icon */}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-base shrink-0 leading-none">{dir.icon}</span>
+                        <p
+                          className={`text-xs sm:text-sm font-bold tracking-tight leading-snug truncate ${
+                            isSelected ? "text-white" : "text-foreground"
                           }`}
                         >
-                          {dir.category || "Referral"}
-                        </span>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          {isDirForwarded && (
-                            <span className="inline-flex items-center gap-1 rounded bg-emerald-600 text-white text-[9px] font-black px-1.5 py-0.5 shadow-2xs">
-                              <CheckCircle2 className="h-2.5 w-2.5" /> Booked
-                            </span>
-                          )}
-                          {dirIndex === 0 && (
-                            <span
-                              className={`rounded text-[9px] font-black px-1.5 py-0.5 uppercase tracking-wider shadow-2xs ${
-                                isSelected ? "bg-white/20 text-white border border-white/30" : "bg-emerald-700 text-white"
-                              }`}
-                            >
-                              ⭐ Primary
-                            </span>
-                          )}
-                          {dirIndex === 1 && (
-                            <span
-                              className={`rounded text-[9px] font-black px-1.5 py-0.5 uppercase tracking-wider shadow-2xs ${
-                                isSelected ? "bg-white/20 text-white border border-white/30" : "bg-blue-700 text-white"
-                              }`}
-                            >
-                              ⭐ Secondary
-                            </span>
-                          )}
-                        </div>
+                          {dir.badge}
+                        </p>
                       </div>
 
-                      {/* Main Title Row with Icon */}
-                      <div className="flex items-center gap-2">
-                        <span className="text-base shrink-0 leading-none">{dir.icon}</span>
-                        <div className="min-w-0">
-                          <p
-                            className={`text-sm font-extrabold tracking-tight leading-snug ${
-                              isSelected ? "text-white" : "text-foreground"
+                      {/* Primary / Secondary / Booked Badges */}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isDirForwarded && (
+                          <span className="inline-flex items-center gap-1 rounded bg-emerald-600 text-white text-[9px] font-black px-1.5 py-0.5 shadow-2xs">
+                            <CheckCircle2 className="h-2.5 w-2.5" /> Booked
+                          </span>
+                        )}
+                        {dirIndex === 0 && (
+                          <span
+                            className={`rounded text-[9px] font-black px-1.5 py-0.5 uppercase tracking-wider shadow-2xs ${
+                              isSelected ? "bg-white/20 text-white border border-white/30" : "bg-emerald-700 text-white"
                             }`}
                           >
-                            {dir.badge}
-                          </p>
-                        </div>
+                            ⭐ Primary
+                          </span>
+                        )}
+                        {dirIndex === 1 && (
+                          <span
+                            className={`rounded text-[9px] font-black px-1.5 py-0.5 uppercase tracking-wider shadow-2xs ${
+                              isSelected ? "bg-white/20 text-white border border-white/30" : "bg-blue-700 text-white"
+                            }`}
+                          >
+                            ⭐ Secondary
+                          </span>
+                        )}
                       </div>
-
-                      {/* Clinical routing note - completely visible small sentence */}
-                      {compactSentence && (
-                        <p
-                          className={`text-[11px] font-medium leading-normal pt-1 border-t ${
-                            isSelected ? "text-white/85 border-white/20" : "text-muted-foreground border-border/50"
-                          }`}
-                        >
-                          {compactSentence}
-                        </p>
-                      )}
                     </button>
                   );
                 })}

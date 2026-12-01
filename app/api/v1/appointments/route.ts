@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
-import { collection, doc, getDoc, getDocs, setDoc, query, orderBy, limit as firestoreLimit, updateDoc, deleteDoc, deleteField, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, setDoc, runTransaction, query, orderBy, limit as firestoreLimit, updateDoc, deleteDoc, deleteField, where } from "firebase/firestore";
 import { bookingDb } from "@/lib/firebase";
 import { validateApiKey, corsHeaders } from "@/lib/apiKeyAuth";
 import { createDispensaryNotification } from "@/lib/notificationService";
@@ -256,26 +256,50 @@ export async function POST(request: NextRequest) {
     // Save in Firestore dispensary_appointments with collision and status progression protection
     let targetDocId = docId;
     let targetRef = doc(bookingDb, "dispensary_appointments", targetDocId);
+    let skipPrimaryWrite = false;
     try {
       const existingSnap = await getDoc(targetRef);
       if (existingSnap.exists()) {
         const existingData = existingSnap.data();
-        const existingPhone = String(existingData.phone || existingData.patientPhone || "").replace(/\D/g, "");
-        const incomingPhone = String(phone).replace(/\D/g, "");
+        const existingPhone = String(existingData.phone || existingData.patientPhone || "").replace(/\D/g, "").slice(-10);
+        const incomingPhone = String(phone).replace(/\D/g, "").slice(-10);
+        const existingName = String(existingData.ipName || existingData.patientName || "").trim().toLowerCase();
+        const incomingName = String(patientName || "").trim().toLowerCase();
+        const sameCase = Boolean(body.case_ref && existingData.case_ref && body.case_ref === existingData.case_ref);
+        const isSamePatient = sameCase || (existingName && incomingName && existingName === incomingName) || (existingPhone && incomingPhone && existingPhone === incomingPhone);
         const isDifferentPatient = Boolean(
-          existingPhone && incomingPhone && existingPhone.length >= 10 && incomingPhone.length >= 10 && existingPhone !== incomingPhone
+          !isSamePatient && existingPhone && incomingPhone && existingPhone.length >= 10 && incomingPhone.length >= 10 && existingPhone !== incomingPhone
         );
 
-        if (isDifferentPatient) {
+        if (isDifferentPatient && !body._skipCollisionRealloc) {
           // Collision: Do NOT overwrite the existing patient!
-          // Re-allocate to a new unique token
-          const fallbackSeq = Math.max(163, Math.floor(Date.now() % 100000));
-          const newToken = `ESIC-${String(fallbackSeq).padStart(5, "0")}-${suffix}`;
-          targetDocId = newToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+          // Atomically allocate a new canonical ESI token via counters/bookingSequence
+          const counterRef = doc(bookingDb, "counters", "bookingSequence");
+          const txAlloc = await runTransaction(bookingDb, async (tx) => {
+            const cSnap = await tx.get(counterRef);
+            let nextSeq = cSnap.exists() ? (Number(cSnap.data()?.lastSeq || 0) + 1) : 38201;
+            let candToken = `ESI-${String(nextSeq).padStart(6, "0")}-${suffix}`;
+            let candId = candToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+            let checks = 0;
+            while (checks < 10) {
+              const checkSnap = await tx.get(doc(bookingDb, "dispensary_appointments", candId));
+              if (!checkSnap.exists()) break;
+              checks++;
+              nextSeq++;
+              candToken = `ESI-${String(nextSeq).padStart(6, "0")}-${suffix}`;
+              candId = candToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+            }
+            tx.set(counterRef, { lastSeq: nextSeq, lastAssignedToken: candToken, updatedAt: Date.now() }, { merge: true });
+            return { newToken: candToken, newDocId: candId };
+          });
+          targetDocId = txAlloc.newDocId;
           targetRef = doc(bookingDb, "dispensary_appointments", targetDocId);
           appointmentPayload.id = targetDocId;
-          appointmentPayload.tokenNo = newToken;
-          appointmentPayload.referenceNo = newToken;
+          appointmentPayload.tokenNo = txAlloc.newToken;
+          appointmentPayload.referenceNo = txAlloc.newToken;
+        } else if (body._skipCollisionRealloc && isSamePatient) {
+          // Primary transactional write already succeeded on client; skip redundant overwrite
+          skipPrimaryWrite = true;
         } else {
           // Same patient: Protect existing clinical stage if current payload has no explicit updated status
           if (existingData.status && existingData.status !== "scheduled" && (!body.status || body.status === "scheduled")) {
@@ -297,7 +321,9 @@ export async function POST(request: NextRequest) {
         }
       }
     } catch (_) {}
-    await setDoc(targetRef, appointmentPayload, { merge: true });
+    if (!skipPrimaryWrite) {
+      await setDoc(targetRef, appointmentPayload, { merge: true });
+    }
 
     // Real-time notification delivered to the Receptionist of that dispensary
     await createDispensaryNotification({

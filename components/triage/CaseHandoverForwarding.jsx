@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { getFirestoreDb, getBookingDb, getOldBookingDb, auth } from "@/lib/firebase";
+import { commitAtomicAppointment } from "@/lib/atomicBooking";
 import { doc, setDoc, getDoc, getDocs, where, collection, onSnapshot, query, runTransaction } from "firebase/firestore";
 import {
   isSlotInPast,
@@ -2737,34 +2738,11 @@ ${historySection}`;
         pastCallHistory: pastCallsData,
       };
 
-      // Guaranteed monotonic unique token allocation:
-      // ALWAYS requests a brand new atomic token from the server for EVERY booking confirmation.
-      // NEVER reuses an existing token so consecutive bookings can NEVER overwrite previous bookings.
+      // Guaranteed monotonic unique token allocation & atomic slot reservation:
+      // Uses Firestore runTransaction (counters/bookingSequence + slot_locks + dispensary_appointments)
+      // so simultaneous clicks across different agents ALWAYS produce sequential unique tokens & slots with zero overwrites.
       const { prefix, suffix } = getFacilityPrefixSuffix(selectedTeam?.id, selectedFacility, resolvedFacilityName);
-      let finalUnifiedRef = "";
-      let appointmentDocId = "";
 
-      try {
-        const apiRes = await fetch("/api/appointments/next-token", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prefix,
-            suffix,
-            facilityType: selectedTeam?.id,
-            isHospital: suffix === "HOSP",
-          }),
-        }).then((r) => r.json());
-
-        if (apiRes?.tokenNo) {
-          finalUnifiedRef = apiRes.tokenNo;
-          appointmentDocId = apiRes.docId || finalUnifiedRef.replace(/[^a-zA-Z0-9_-]/g, "_");
-        }
-      } catch (apiErr) {
-        console.warn("API next-token fetch notice:", apiErr?.message);
-      }
-
-      // Collect all known tokens across local states and caches for collision check
       const allKnownTokens = new Set();
       const allApptsPool = [
         ...(Array.isArray(existingAppointments) ? existingAppointments : []),
@@ -2784,33 +2762,10 @@ ${historySection}`;
         }
       });
 
-      if (!finalUnifiedRef) {
-        const nextNum = maxKnownSeq + 1;
-        finalUnifiedRef = `${prefix}-${String(nextNum).padStart(6, "0")}-${suffix}`;
-        appointmentDocId = finalUnifiedRef.replace(/[^a-zA-Z0-9_-]/g, "_");
-      }
-
-      // Strictly verify that finalUnifiedRef does NOT collide with ANY existing appointment
-      let collisionAttempts = 0;
-      while (
-        (allKnownTokens.has(finalUnifiedRef.toUpperCase()) ||
-         allKnownTokens.has(appointmentDocId.toUpperCase())) &&
-        collisionAttempts < 50
-      ) {
-        collisionAttempts++;
-        const bumped = maxKnownSeq + collisionAttempts;
-        finalUnifiedRef = `${prefix}-${String(bumped).padStart(6, "0")}-${suffix}`;
-        appointmentDocId = finalUnifiedRef.replace(/[^a-zA-Z0-9_-]/g, "_");
-      }
-
-      unifiedReferenceNo = finalUnifiedRef;
-      newBooking.tokenNo = finalUnifiedRef;
-      newBooking.referenceNo = finalUnifiedRef;
-      newBooking.id = appointmentDocId;
-      const appointmentRecord = {
-        id: appointmentDocId,
-        tokenNo: unifiedReferenceNo,
-        referenceNo: unifiedReferenceNo,
+      const buildAppointmentRecord = ({ tokenNo: tNo, docId: dId, timeSlot: tSlot }) => ({
+        id: dId,
+        tokenNo: tNo,
+        referenceNo: tNo,
         case_ref: primaryTarget || caseRef || "",
         caseId: primaryTarget || caseRef || "",
         _skipSheetWebhook: true,
@@ -2832,7 +2787,7 @@ ${historySection}`;
         district: selectedFacility?.district || newBooking.facilityDistrict || "",
         location: selectedFacility?.address || selectedFacility?.location || newBooking.patientAddress || "",
         date: apptDate,
-        timeSlot: activeSlotToBook,
+        timeSlot: tSlot,
         department: apptDepartment || (finalIsNonClinical ? "Non-Clinical Visit" : "General Medicine / Primary Care OPD"),
         appointmentType: apptType || (finalIsNonClinical ? "Non-Clinical Visit" : "Regular OPD Consultation"),
         callType: finalIsNonClinical ? "non_clinical" : "clinical",
@@ -2873,7 +2828,97 @@ ${historySection}`;
         redFlags: finalIsNonClinical ? [] : resolvedRedFlags,
         pastCallsCount: pastCallsData.length,
         pastCallHistory: pastCallsData,
-      };
+      });
+
+      let finalUnifiedRef = "";
+      let appointmentDocId = "";
+      let appointmentRecord = null;
+      let alreadyCommittedToPrimary = false;
+
+      const bDbPrimary = getBookingDb();
+      if (bDbPrimary && !isRescheduling) {
+        const atomicRes = await commitAtomicAppointment({
+          db: bDbPrimary,
+          prefix,
+          suffix,
+          requestedDate: apptDate,
+          requestedSlot: activeSlotToBook,
+          facilityName: resolvedFacilityName,
+          minFloorSeq: maxKnownSeq,
+          autoBumpSlot: true,
+          buildRecord: buildAppointmentRecord,
+        });
+
+        if (atomicRes.errorCode === "NO_SLOTS_AVAILABLE") {
+          toast.error(atomicRes.errorMessage || `All slots at ${resolvedFacilityName} for ${apptDate} are full.`);
+          setIsBookingSubmitting(false);
+          bookingLockRef.current = false;
+          return;
+        }
+
+        if (atomicRes.committed && atomicRes.tokenNo) {
+          finalUnifiedRef = atomicRes.tokenNo;
+          appointmentDocId = atomicRes.docId;
+          activeSlotToBook = atomicRes.timeSlot;
+          appointmentRecord = atomicRes.record;
+          alreadyCommittedToPrimary = true;
+          if (atomicRes.slotWasBumped) {
+            setApptTimeSlot(atomicRes.timeSlot);
+            toast.info(`Selected slot was just claimed simultaneously. Auto-assigned next slot: ${atomicRes.timeSlot}`);
+          }
+        }
+      }
+
+      if (!finalUnifiedRef) {
+        try {
+          const apiRes = await fetch("/api/appointments/next-token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              prefix,
+              suffix,
+              facilityType: selectedTeam?.id,
+              isHospital: suffix === "HOSP",
+            }),
+          }).then((r) => r.json());
+
+          if (apiRes?.tokenNo) {
+            finalUnifiedRef = apiRes.tokenNo;
+            appointmentDocId = apiRes.docId || finalUnifiedRef.replace(/[^a-zA-Z0-9_-]/g, "_");
+          }
+        } catch (apiErr) {
+          console.warn("API next-token fetch notice:", apiErr?.message);
+        }
+
+        if (!finalUnifiedRef) {
+          const nextNum = maxKnownSeq + 1;
+          finalUnifiedRef = `${prefix}-${String(nextNum).padStart(6, "0")}-${suffix}`;
+          appointmentDocId = finalUnifiedRef.replace(/[^a-zA-Z0-9_-]/g, "_");
+        }
+
+        let collisionAttempts = 0;
+        while (
+          (allKnownTokens.has(finalUnifiedRef.toUpperCase()) ||
+           allKnownTokens.has(appointmentDocId.toUpperCase())) &&
+          collisionAttempts < 50
+        ) {
+          collisionAttempts++;
+          const bumped = maxKnownSeq + collisionAttempts;
+          finalUnifiedRef = `${prefix}-${String(bumped).padStart(6, "0")}-${suffix}`;
+          appointmentDocId = finalUnifiedRef.replace(/[^a-zA-Z0-9_-]/g, "_");
+        }
+        appointmentRecord = buildAppointmentRecord({
+          tokenNo: finalUnifiedRef,
+          docId: appointmentDocId,
+          timeSlot: activeSlotToBook,
+        });
+      }
+
+      unifiedReferenceNo = finalUnifiedRef;
+      newBooking.tokenNo = finalUnifiedRef;
+      newBooking.referenceNo = finalUnifiedRef;
+      newBooking.id = appointmentDocId;
+      newBooking.timeSlot = activeSlotToBook;
 
       // 4. Automatic Clinical Summary Forwarding to Facility (Unified Booking & Handover)
       const statusData = {
@@ -3034,15 +3079,17 @@ ${historySection}`;
 
       // Fast non-blocking parallel background sync to all DBs
       const syncTasks = [];
-      try {
-        const bDb = getBookingDb();
-        if (bDb) {
-          syncTasks.push(
-            setDoc(doc(bDb, "dispensary_appointments", appointmentDocId), appointmentRecord, { merge: true })
-              .catch((e) => console.warn("bDb setDoc notice:", e?.message))
-          );
-        }
-      } catch (e) {}
+      if (!alreadyCommittedToPrimary) {
+        try {
+          const bDb = getBookingDb();
+          if (bDb) {
+            syncTasks.push(
+              setDoc(doc(bDb, "dispensary_appointments", appointmentDocId), appointmentRecord, { merge: true })
+                .catch((e) => console.warn("bDb setDoc notice:", e?.message))
+            );
+          }
+        } catch (e) {}
+      }
       try {
         const oldDb = getOldBookingDb();
         if (oldDb) {
@@ -3067,7 +3114,13 @@ ${historySection}`;
           }
         }
       } catch (e) {}
-      syncTasks.push(bookAppointmentViaEkmsApi(appointmentRecord).catch(() => {}));
+      syncTasks.push(
+        bookAppointmentViaEkmsApi({
+          ...appointmentRecord,
+          _skipSlotCheck: true,
+          _skipCollisionRealloc: alreadyCommittedToPrimary,
+        }).catch(() => {})
+      );
       syncTasks.push(
         recordAppointmentBookingToSheet(
           {
@@ -3519,7 +3572,7 @@ ${historySection}`;
   return (
     <>
       {!hideReferralDispatch && (
-        <div className="pt-3 border-t border-current/15 space-y-3">
+        <div className="space-y-3">
         {/* Referral Forwarding Dispatch & Confirmation - hidden when booked or for medical facilities where clinical summary automatically accompanies booking */}
         {sentStatus && !bookedAppointment && !isBookable && (
           <div className="rounded-xl border border-emerald-500/60 bg-emerald-50 dark:bg-emerald-950/40 p-3 sm:p-3.5 text-xs font-bold text-emerald-950 dark:text-emerald-200 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
@@ -4255,29 +4308,22 @@ ${historySection}`;
             }}
           >
             <div
-              className="w-full max-w-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-150"
+              className="w-full max-w-5xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[94vh] animate-in zoom-in-95 duration-150"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Modal Header */}
-              <div className="border-b border-border/80 bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-transparent px-5 sm:px-6 py-3.5 flex items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-600/15 text-orange-600 dark:text-orange-400 shrink-0">
-                    <CalendarCheck className="h-4.5 w-4.5" />
+              <div className="border-b border-border/80 bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-transparent px-5 py-2.5 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-orange-600/15 text-orange-600 dark:text-orange-400 shrink-0">
+                    <CalendarCheck className="h-4 w-4" />
                   </div>
-                  <div>
-                    <h3 className="text-sm sm:text-base font-bold text-foreground truncate flex items-center gap-2">
-                      <span>
-                        {showTokenSuccess && bookedAppointment
-                          ? "Official Appointment Slip"
-                          : bookedAppointment
-                          ? "Modify OPD Facility Appointment"
-                          : "Book OPD Facility Appointment"}
-                      </span>
-                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-950/80 text-orange-800 dark:text-orange-300 border border-orange-500/30">
-                        {selectedTeam.shortName}
-                      </span>
-                    </h3>
-                  </div>
+                  <h3 className="text-sm sm:text-base font-bold text-foreground truncate">
+                    {showTokenSuccess && bookedAppointment
+                      ? "Official Appointment Slip"
+                      : bookedAppointment
+                      ? "Modify OPD Facility Appointment"
+                      : "Book OPD Facility Appointment"}
+                  </h3>
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
@@ -4297,7 +4343,7 @@ ${historySection}`;
               </div>
 
               {/* Modal Body */}
-              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 text-xs">
+              <div className="flex-1 overflow-y-auto p-4 sm:px-5 sm:py-3.5 space-y-3 text-xs">
                 {showTokenSuccess && bookedAppointment ? (
                   /* --- BOOKING CONFIRMED SUCCESS / TOKEN SLIP VIEW --- */
                   <div id="opd-token-receipt-print" className="space-y-4">
@@ -4658,272 +4704,200 @@ ${historySection}`;
                   </div>
                 ) : (
                   /* --- APPOINTMENT BOOKING FORM --- */
-                  <form onSubmit={handleConfirmBooking} className="space-y-4">
-                    {/* Patient & Facility Summary Card */}
-                    <div className="rounded-xl border border-orange-500/30 bg-orange-50/50 dark:bg-orange-950/20 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-full bg-orange-600 text-white font-bold text-sm shrink-0">
-                          {(intakeData.callerName || "IP")[0].toUpperCase()}
-                        </div>
-                        <div>
-                          <div className="font-bold text-foreground text-xs sm:text-sm flex items-center gap-2">
-                            <span>{intakeData.callerName || editData.callerName || result?.intake?.caller_name || result?.caller_name || "Patient"}</span>
-                            <span className="text-[10.5px] text-muted-foreground font-normal">
-                              ({(intakeData.age || editData.age) ? `${intakeData.age || editData.age}y / ` : ""}{intakeData.sex || editData.sex || "Male"})
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-muted-foreground flex items-center gap-2 mt-0.5">
-                            <span className="font-mono text-foreground font-bold">
-                              {intakeData.phone || editData.phone || result?.intake?.phone || result?.phone ? `+91 ${intakeData.phone || editData.phone || result?.intake?.phone || result?.phone}` : "No phone"}
-                            </span>
-                            <span>•</span>
-                            <span>{facilityDisplayName}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="text-right">
-                        <span className="text-[10px] uppercase font-bold text-orange-700 dark:text-orange-400 bg-orange-100 dark:bg-orange-950/80 px-2 py-0.5 rounded-full border border-orange-500/30">
-                          {selectedTeam.shortName}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Target Booking Facility Selection (Locked if clinical summary already forwarded, else Proximity Dropdown) */}
-                    {lockedForwardFacilityName ? (
-                      <div className="rounded-2xl border-2 border-emerald-500/50 bg-emerald-50/80 dark:bg-emerald-950/30 p-3.5 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <label className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
-                            <Building2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                            <span>🔒 Facility Locked to Clinical Summary Dispatch</span>
-                          </label>
-                          <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/60 px-2.5 py-0.5 rounded-full border border-emerald-400/40">
-                            Referral Match Enforced
-                          </span>
-                        </div>
-
-                        <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-card p-3 text-xs sm:text-sm font-bold text-foreground flex items-center justify-between shadow-2xs">
-                          <div className="flex items-center gap-2">
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                            <span className="truncate">{lockedForwardFacilityName}</span>
-                          </div>
-                          {lockedFacilityObj?.distance_km != null && Number(lockedFacilityObj.distance_km) > 0 && (
-                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
-                              Approx {formatApproxKm(lockedFacilityObj.distance_km)} KM
-                            </span>
-                          )}
-                        </div>
-
-                        <p className="text-[11px] text-emerald-800 dark:text-emerald-300 leading-relaxed font-medium">
-                          ✓ Appointment can <strong>only</strong> be booked at <strong>{lockedForwardFacilityName}</strong> because the caller&apos;s clinical summary has already been transmitted there. Both referral and appointment must be at the same facility.
-                        </p>
-                      </div>
-                    ) : isBookable ? (
-                      <div className="rounded-2xl border-2 border-orange-500/35 bg-orange-50/60 dark:bg-orange-950/25 p-3.5 space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="text-[11px] font-black uppercase tracking-wider text-orange-950 dark:text-orange-200 flex items-center gap-1.5">
-                            <Building2 className="h-3.5 w-3.5 text-orange-600" />
-                            <span>Select Booking Facility (Arranged by Proximity)</span>
-                          </label>
-                          <span className="text-[10px] font-bold text-orange-800 dark:text-orange-300 bg-orange-100 dark:bg-orange-900/50 px-2 py-0.5 rounded-full border border-orange-400/30">
-                            {availableFacilities.length} available · Nearest first
-                          </span>
-                        </div>
-
-                        <div className="relative">
-                          <select
-                            value={selectedFacility?.id || selectedFacility?.name || ""}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              const found = availableFacilities.find(
-                                (f) => String(f.id) === val || f.name === val
-                              );
-                              if (found) setSelectedFacility(found);
-                            }}
-                            className="w-full rounded-xl border-2 border-orange-400/60 dark:border-orange-800 bg-card p-2.5 text-xs sm:text-sm font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-orange-500 transition shadow-xs cursor-pointer appearance-none pr-10"
-                          >
-                            {availableFacilities.length === 0 ? (
-                              <option value="" disabled>No facilities currently accepting in this category</option>
-                            ) : (
-                              availableFacilities.map((f, idx) => {
-                                const hasDist = f.distance_km != null && Number(f.distance_km) > 0;
-                                const distStr = hasDist ? `Approx ${formatApproxKm(f.distance_km)} KM` : "";
-                                const distBadge = distStr ? (idx === 0 ? `[★ ${distStr} (Nearest)] ` : `[${distStr}] `) : "";
-                                const area = f.district && !/^(NA|N\/A|0|null|undefined|-+)$/i.test(String(f.district).trim()) ? `(${f.district})` : "";
-                                return (
-                                  <option key={f.id || f.name || idx} value={f.id || f.name}>
-                                    {distBadge}{f.name} {area}
-                                  </option>
-                                );
-                              })
-                            )}
-                          </select>
-                          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-orange-600">
-                            <ChevronDown className="h-4 w-4" />
-                          </div>
-                        </div>
-
-                        {selectedFacility && !isFacilityAccepting(selectedFacility) && (
-                          <div className="flex items-center gap-2 p-2.5 rounded-xl bg-rose-100/90 text-rose-950 text-xs font-bold border border-rose-300">
-                            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
-                            <span>This facility is currently marked as Offline in System Settings and is not accepting appointments.</span>
-                          </div>
-                        )}
-
-                        {selectedFacility && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
-                            <div className="flex items-center gap-2">
-                              {selectedFacility.distance_km != null && Number(selectedFacility.distance_km) > 0 && (
-                                <span className="inline-flex items-center gap-1 font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-100/90 dark:bg-emerald-950/80 px-2 py-0.5 rounded-md border border-emerald-500/30 text-[10.5px]">
-                                  <Navigation className="h-3 w-3" />
-                                  Approx {formatApproxKm(selectedFacility.distance_km)} KM road distance
-                                </span>
-                              )}
-                              {selectedFacility.district && (
-                                <span className="inline-flex items-center gap-1 font-semibold text-foreground text-[10.5px]">
-                                  <MapPin className="h-3 w-3 text-orange-600" />
-                                  {selectedFacility.district} {selectedFacility.pincode ? `• PIN: ${selectedFacility.pincode}` : ""}
+                  <form onSubmit={handleConfirmBooking} className="space-y-3">
+                    {/* Compact Top Controls: Facility + Consultation Type + Consultation Date */}
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                      {/* Facility Selector (No enclosing box, flat & clean) */}
+                      <div className="md:col-span-5 space-y-1">
+                        {lockedForwardFacilityName ? (
+                          <>
+                            <div className="flex items-center justify-between">
+                              <label className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
+                                <Building2 className="h-3.5 w-3.5 text-emerald-600" />
+                                <span>Facility (Locked to Dispatch)</span>
+                              </label>
+                            </div>
+                            <div className="w-full rounded-lg border border-emerald-400/70 bg-emerald-50/60 dark:bg-emerald-950/30 px-2.5 py-2 text-xs font-bold text-foreground flex items-center justify-between gap-2">
+                              <span className="truncate">{lockedForwardFacilityName}</span>
+                              {lockedFacilityObj?.distance_km != null && Number(lockedFacilityObj.distance_km) > 0 && (
+                                <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                                  ~{formatApproxKm(lockedFacilityObj.distance_km)} km
                                 </span>
                               )}
                             </div>
-                            {selectedFacility.address && (
-                              <span className="text-[10px] text-muted-foreground truncate max-w-[260px]">
-                                {selectedFacility.address}
+                          </>
+                        ) : isBookable ? (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[10.5px] font-bold uppercase tracking-wider text-foreground">
+                                Booking Facility
+                              </label>
+                              <span className="text-[10px] text-muted-foreground font-medium">
+                                {availableFacilities.length} · Nearest first
                               </span>
+                            </div>
+                            <div className="relative">
+                              <select
+                                value={selectedFacility?.id || selectedFacility?.name || ""}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  const found = availableFacilities.find(
+                                    (f) => String(f.id) === val || f.name === val
+                                  );
+                                  if (found) setSelectedFacility(found);
+                                }}
+                                className="w-full rounded-lg border border-border bg-card px-2.5 py-2 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-orange-500 transition cursor-pointer appearance-none pr-8"
+                              >
+                                {availableFacilities.length === 0 ? (
+                                  <option value="" disabled>No facilities accepting in this category</option>
+                                ) : (
+                                  availableFacilities.map((f, idx) => {
+                                    const hasDist = f.distance_km != null && Number(f.distance_km) > 0;
+                                    const distStr = hasDist ? `${formatApproxKm(f.distance_km)} km` : "";
+                                    const distBadge = distStr ? (idx === 0 ? `★ ${distStr} · ` : `${distStr} · `) : "";
+                                    const area = f.district && !/^(NA|N\/A|0|null|undefined|-+)$/i.test(String(f.district).trim()) ? ` (${f.district})` : "";
+                                    return (
+                                      <option key={f.id || f.name || idx} value={f.id || f.name}>
+                                        {distBadge}{f.name}{area}
+                                      </option>
+                                    );
+                                  })
+                                )}
+                              </select>
+                              <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-muted-foreground">
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              </div>
+                            </div>
+                            {selectedFacility && !isFacilityAccepting(selectedFacility) && (
+                              <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-rose-100/90 text-rose-900 text-[10.5px] font-semibold border border-rose-300">
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                                <span>Facility is currently Offline in Settings</span>
+                              </div>
                             )}
-                          </div>
-                        )}
+                          </>
+                        ) : null}
                       </div>
-                    ) : null}
 
-                    {/* Consultation Type (Replaces OPD Department / Clinic) */}
-                    <div>
-                      <label className="block text-[11px] font-bold text-foreground uppercase tracking-wider mb-1.5">
-                        Consultation Type
-                      </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        {[
-                          "Regular OPD Consultation",
-                          "Non-Clinical Visit",
-                        ].map((type) => {
-                          const isSelected = apptType === type;
-                          return (
+                      {/* Consultation Type */}
+                      <div className="md:col-span-4 space-y-1">
+                        <label className="block text-[10.5px] font-bold text-foreground uppercase tracking-wider">
+                          Consultation Type
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {[
+                            { value: "Regular OPD Consultation", label: "Regular OPD" },
+                            { value: "Non-Clinical Visit", label: "Non-Clinical" },
+                          ].map((item) => {
+                            const isSelected = apptType === item.value;
+                            return (
+                              <button
+                                key={item.value}
+                                type="button"
+                                onClick={() => {
+                                  setApptType(item.value);
+                                  if (item.value === "Non-Clinical Visit") {
+                                    setApptDepartment("Non-Clinical Visit");
+                                  } else {
+                                    setApptDepartment("General Medicine / Primary Care OPD");
+                                  }
+                                }}
+                                className={`rounded-lg py-2 px-2 text-[11px] font-bold transition text-center cursor-pointer border whitespace-nowrap ${
+                                  isSelected
+                                    ? "bg-amber-700 text-white border-amber-700 shadow-2xs"
+                                    : "bg-secondary/40 hover:bg-secondary border-border/80 text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                {item.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Consultation Date */}
+                      <div className="md:col-span-3 space-y-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <label className="text-[10.5px] font-bold text-foreground uppercase tracking-wider">
+                            Date
+                          </label>
+                          <div className="flex items-center gap-1">
                             <button
-                              key={type}
                               type="button"
-                              onClick={() => {
-                                setApptType(type);
-                                if (type === "Non-Clinical Visit") {
-                                  setApptDepartment("Non-Clinical Visit");
-                                } else {
-                                  setApptDepartment("General Medicine / Primary Care OPD");
-                                }
-                              }}
-                              className={`rounded-xl py-1.5 px-2 text-[11px] font-bold transition text-center cursor-pointer border ${
-                                isSelected
-                                  ? "bg-amber-700 text-white border-amber-700 shadow-2xs"
-                                  : "bg-secondary/40 hover:bg-secondary border-border/80 text-muted-foreground hover:text-foreground"
+                              onClick={() => setApptDate(todayStr)}
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-semibold transition cursor-pointer border ${
+                                apptDate === todayStr
+                                  ? "bg-orange-600 text-white border-orange-600"
+                                  : "bg-secondary hover:bg-secondary/80 text-foreground border-border/80"
                               }`}
                             >
-                              {type}
+                              Today
                             </button>
-                          );
-                        })}
+                            <button
+                              type="button"
+                              onClick={() => setApptDate(tomorrowStr)}
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-semibold transition cursor-pointer border ${
+                                apptDate === tomorrowStr
+                                  ? "bg-orange-600 text-white border-orange-600"
+                                  : "bg-secondary hover:bg-secondary/80 text-foreground border-border/80"
+                              }`}
+                            >
+                              Tom
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setApptDate(dayAfterTomorrowStr)}
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-semibold transition cursor-pointer border ${
+                                apptDate === dayAfterTomorrowStr
+                                  ? "bg-orange-600 text-white border-orange-600"
+                                  : "bg-secondary hover:bg-secondary/80 text-foreground border-border/80"
+                              }`}
+                            >
+                              +2d
+                            </button>
+                          </div>
+                        </div>
+                        <input
+                          type="date"
+                          min={todayStr}
+                          value={apptDate}
+                          onClick={(e) => {
+                            try {
+                              e.target.showPicker?.();
+                            } catch (err) {}
+                          }}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val < todayStr) {
+                              toast.warning("Cannot book appointments for past dates");
+                              setApptDate(todayStr);
+                            } else {
+                              setApptDate(val);
+                            }
+                          }}
+                          className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-orange-500 transition cursor-pointer"
+                        />
                       </div>
                     </div>
 
-                    {/* Date Selection */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-bold text-foreground uppercase tracking-wider">
-                          Consultation Date
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setApptDate(todayStr)}
-                            className={`text-[10.5px] px-2.5 py-0.5 rounded font-semibold transition cursor-pointer border ${
-                              apptDate === todayStr
-                                ? "bg-orange-600 text-white border-orange-600"
-                                : "bg-secondary hover:bg-secondary/80 text-foreground border-border/80"
-                            }`}
-                          >
-                            Today
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setApptDate(tomorrowStr)}
-                            className={`text-[10.5px] px-2.5 py-0.5 rounded font-semibold transition cursor-pointer border ${
-                              apptDate === tomorrowStr
-                                ? "bg-orange-600 text-white border-orange-600"
-                                : "bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300 border-orange-300/50"
-                            }`}
-                          >
-                            Tomorrow
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setApptDate(dayAfterTomorrowStr)}
-                            className={`text-[10.5px] px-2.5 py-0.5 rounded font-semibold transition cursor-pointer border ${
-                              apptDate === dayAfterTomorrowStr
-                                ? "bg-orange-600 text-white border-orange-600"
-                                : "bg-secondary hover:bg-secondary/80 text-foreground border-border/80"
-                            }`}
-                          >
-                            +2 Days
-                          </button>
-                        </div>
+                    {/* Doctor Availability Live Indicator (Compact inline) */}
+                    {currentDispensaryAvailability.totalDoctors > 0 && (!currentDispensaryAvailability.isAvailable || currentDispensaryAvailability.unavailableDoctorsCount > 0) && (
+                      <div className="text-[11px] select-none">
+                        {!currentDispensaryAvailability.isAvailable ? (
+                          <div className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-300 flex items-center gap-2">
+                            <ShieldAlert className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                            <span>
+                              <strong>All Doctors Unavailable on {apptDate}:</strong>{" "}
+                              {currentDispensaryAvailability.onLeaveDoctors.map((d) => `${d.name} (${d.reason})`).join(", ")}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="px-3 py-1.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900/50 text-teal-800 dark:text-teal-300 flex items-center gap-2 font-semibold">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                            <span>Dispensary Open: {currentDispensaryAvailability.availableDoctorsCount} Doctor(s) Available</span>
+                          </div>
+                        )}
                       </div>
-                      <input
-                        type="date"
-                        min={todayStr}
-                        value={apptDate}
-                        onClick={(e) => {
-                          try {
-                            e.target.showPicker?.();
-                          } catch (err) {}
-                        }}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val < todayStr) {
-                            toast.warning("Cannot book appointments for past dates");
-                            setApptDate(todayStr);
-                          } else {
-                            setApptDate(val);
-                          }
-                        }}
-                        className="w-full rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-orange-500 transition cursor-pointer"
-                      />
-
-                      {/* Doctor Availability Live Indicator */}
-                      {currentDispensaryAvailability.totalDoctors > 0 && (
-                        <div className="mt-2 text-xs select-none">
-                          {!currentDispensaryAvailability.isAvailable ? (
-                            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-300 flex items-start gap-2">
-                              <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                              <div>
-                                <span className="font-bold">All Doctors Unavailable on {apptDate}:</span>
-                                <div className="text-[11px] mt-0.5 text-rose-700 dark:text-rose-400">
-                                  {currentDispensaryAvailability.onLeaveDoctors.map((d) => `${d.name} (${d.reason})`).join(", ")}
-                                </div>
-                                <span className="text-[10px] text-rose-600 font-semibold block mt-1">
-                                  Appointments cannot be booked for this date. Please select another date.
-                                </span>
-                              </div>
-                            </div>
-                          ) : currentDispensaryAvailability.unavailableDoctorsCount > 0 ? (
-                            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 text-amber-900 dark:text-amber-200 flex items-start gap-2">
-                              <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-                              <div>
-                                <span className="font-bold text-teal-800 dark:text-teal-300">
-                                  Dispensary Open: {currentDispensaryAvailability.availableDoctorsCount} Doctor(s) Available
-                                </span>
-                              </div>
-                            </div>
-                          ) : null}
-                        </div>
-                      )}
-                    </div>
+                    )}
 
                     {/* Time Slot Selection */}
                     <div>
@@ -5018,8 +4992,8 @@ ${historySection}`;
                         </div>
                       ) : null}
 
-                      {/* Compact & Responsive 3-Minute Slot Grid */}
-                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-1.5 border border-border/40 rounded-xl p-2.5 bg-background/50 max-h-[290px] overflow-y-auto">
+                      {/* Wide, Clean & Readable 3-Minute Slot Grid */}
+                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-1.5 border border-border/50 rounded-xl p-2.5 bg-background/50 max-h-[320px] overflow-y-auto">
                         {ALL_OPD_TIME_SLOTS.map((slot) => {
                           const isLunch = isLunchSlot(slot);
                           const isWeekend = isWeekendOrHoliday(apptDate);
@@ -5037,7 +5011,7 @@ ${historySection}`;
                               type="button"
                               disabled={isDisabled}
                               onClick={() => !isDisabled && setApptTimeSlot(slot)}
-                              className={`rounded-lg py-1 px-1 text-[9px] font-semibold transition text-center border flex flex-col items-center justify-center gap-0.5 shadow-2xs ${
+                              className={`rounded-lg py-1.5 px-1.5 text-[9.5px] font-semibold transition text-center border flex flex-col items-center justify-center gap-0.5 shadow-2xs ${
                                 isLunch
                                   ? "bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 cursor-not-allowed select-none opacity-85"
                                   : isWeekend
@@ -5066,7 +5040,7 @@ ${historySection}`;
                                   : `Select ${slot}`
                               }
                             >
-                              <span className={isPast || isReserved || isNoDoctor ? "line-through opacity-75" : ""}>{slot}</span>
+                              <span className={`leading-tight ${isPast || isReserved || isNoDoctor ? "line-through opacity-75" : ""}`}>{slot}</span>
                               <span
                                 className={`text-[8.5px] uppercase font-extrabold ${
                                   isLunch
@@ -5102,7 +5076,7 @@ ${historySection}`;
                       </div>
                     </div>
 
-                    {/* Chief Reason for Visit Area */}
+                    {/* Compact Reason for Visit & Agent Notes (2-column on wide screens) */}
                     {(() => {
                       const isNonClinView = Boolean(
                         isNonClinical ||
@@ -5110,70 +5084,35 @@ ${historySection}`;
                         apptDepartment === "Non-Clinical Visit"
                       );
                       return (
-                        <div className="rounded-xl border border-border/80 bg-secondary/20 p-3.5 space-y-3">
-                          <div className="flex items-center justify-between">
-                            <label className="text-[11px] font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
-                              {isNonClinView ? (
-                                <>
-                                  <FileText className="h-3.5 w-3.5 text-indigo-600" />
-                                  Reason for Visit (Non-Clinical Enquiry)
-                                </>
-                              ) : (
-                                <>
-                                  <Activity className="h-3.5 w-3.5 text-orange-600" />
-                                  Chief Clinical Reason for Visit (Pre-filled from Triage)
-                                </>
-                              )}
-                            </label>
-                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
-                              isNonClinView
-                                ? "bg-indigo-50 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border-indigo-300/60 font-bold"
-                                : "text-muted-foreground bg-secondary border-border/60"
-                            }`}>
-                              {isNonClinView ? "Non-Clinical Enquiry" : "AI Triage Verified"}
-                            </span>
-                          </div>
-
-                          {isNonClinView ? (
-                            /* Non-Clinical Mode: Show Enquiry Type, Chief Complaint / Issue, Remarks */
-                            <div className="space-y-2.5">
-                              <div className="rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/20 p-2.5 space-y-1">
-                                <span className="text-[10.5px] font-extrabold uppercase text-indigo-900 dark:text-indigo-300 block tracking-wider">
-                                  Enquiry Type:
-                                </span>
-                                <p className="text-xs font-bold text-foreground">
-                                  {enquiryType}
-                                </p>
-                              </div>
-
-                              <div className="rounded-lg border border-border/60 bg-card p-2.5 space-y-1">
-                                <span className="text-[10.5px] font-extrabold uppercase text-muted-foreground block tracking-wider">
-                                  Chief Complaint / Issue:
-                                </span>
-                                <p className="text-xs font-semibold text-foreground leading-relaxed">
-                                  {chiefIssue}
-                                </p>
-                              </div>
-
-                              {remarks && (
-                                <div className="rounded-lg border border-border/60 bg-card p-2.5 space-y-1">
-                                  <span className="text-[10.5px] font-extrabold uppercase text-muted-foreground block tracking-wider">
-                                    Remarks:
-                                  </span>
-                                  <p className="text-xs font-medium text-foreground leading-relaxed">
-                                    {remarks}
-                                  </p>
-                                </div>
-                              )}
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start pt-1">
+                          <div className="md:col-span-7 space-y-1">
+                            <div className="flex items-center gap-2">
+                              <label className="text-[10.5px] font-bold text-foreground uppercase tracking-wider flex items-center gap-1">
+                                {isNonClinView ? (
+                                  <>
+                                    <FileText className="h-3.5 w-3.5 text-indigo-600" />
+                                    <span>Reason (Non-Clinical)</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Activity className="h-3.5 w-3.5 text-orange-600" />
+                                    <span>Chief Clinical Reason</span>
+                                  </>
+                                )}
+                              </label>
+                              <span className="text-[9.5px] font-semibold px-1.5 py-0.2 rounded bg-secondary text-muted-foreground border border-border/60">
+                                {isNonClinView ? "Non-Clinical" : "AI Triage Verified"}
+                              </span>
                             </div>
-                          ) : (
-                            /* Clinical Mode: Show Chief Complaint & Red Flags */
-                            <>
-                              <div className="space-y-1">
-                                <span className="text-[10.5px] font-extrabold uppercase text-muted-foreground block tracking-wider">
-                                  Chief Complaint:
-                                </span>
-                                <p className="text-xs font-semibold text-foreground leading-relaxed pl-1">
+
+                            {isNonClinView ? (
+                              <div className="text-xs space-y-0.5 text-foreground bg-secondary/20 rounded-lg px-2.5 py-1.5 border border-border/60">
+                                <div><strong>{enquiryType}:</strong> {chiefIssue}</div>
+                                {remarks && <div className="text-[11px] text-muted-foreground">{remarks}</div>}
+                              </div>
+                            ) : (
+                              <div className="text-xs text-foreground bg-secondary/20 rounded-lg px-2.5 py-1.5 border border-border/60 space-y-0.5">
+                                <p className="font-semibold leading-snug">
                                   {extractedDetails.primaryComplaint ||
                                     extractedDetails.firstReason ||
                                     t?.primary_complaint ||
@@ -5181,67 +5120,50 @@ ${historySection}`;
                                     callerIntake?.symptom_notes ||
                                     "Acute clinical symptoms requiring physician consultation"}
                                 </p>
-                              </div>
-
-                              <div className="space-y-1">
-                                <span className="text-[10.5px] font-extrabold uppercase text-rose-700 dark:text-rose-400 block tracking-wider">
-                                  Clinical Red Flags:
-                                </span>
-                                {extractedDetails.isCertificateOnly ? (
-                                  <p className="text-[11px] text-muted-foreground italic pl-1">
-                                    None reported
-                                  </p>
-                                ) : extractedDetails.redFlags && extractedDetails.redFlags.length > 0 ? (
-                                  <p className="text-xs font-semibold text-rose-700 dark:text-rose-300 leading-relaxed pl-1">
-                                    {extractedDetails.redFlags
-                                      .map((flag) => (typeof flag === "string" ? flag : flag.label || flag.name || String(flag)))
-                                      .join(", ")}
-                                  </p>
-                                ) : (
-                                  <p className="text-[11px] text-muted-foreground italic pl-1">
-                                    None reported (No acute hemodynamic danger signs)
+                                {!extractedDetails.isCertificateOnly && extractedDetails.redFlags && extractedDetails.redFlags.length > 0 && (
+                                  <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                                    Red Flags: {extractedDetails.redFlags.map((flag) => (typeof flag === "string" ? flag : flag.label || flag.name || String(flag))).join(", ")}
                                   </p>
                                 )}
                               </div>
-                            </>
-                          )}
+                            )}
+                          </div>
 
-                          {/* 3. One box for Agent to write */}
-                          <div>
-                            <label className="block text-[10.5px] font-extrabold text-foreground uppercase tracking-wider mb-1">
-                              Agent Visit Notes / Doctor Instructions:
+                          <div className="md:col-span-5 space-y-1">
+                            <label className="block text-[10.5px] font-bold text-foreground uppercase tracking-wider">
+                              Agent Visit Notes (Optional)
                             </label>
                             <textarea
                               rows={2}
                               value={apptNotes}
                               onChange={(e) => setApptNotes(e.target.value)}
-                              placeholder="Write agent observations, specific patient requests, or instructions for the duty Medical Officer..."
-                              className="w-full rounded-xl border border-border bg-card p-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-orange-500 transition resize-none leading-relaxed"
+                              placeholder="Notes or instructions for the Medical Officer..."
+                              className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-orange-500 transition resize-none leading-snug"
                             />
                           </div>
                         </div>
                       );
                     })()}
 
-                    {/* Checkboxes */}
-                    <div className="space-y-2 pt-1 border-t border-border/60">
-                      <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-foreground select-none">
+                    {/* Compact Checkboxes Row */}
+                    <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 pt-1 border-t border-border/60">
+                      <label className="flex items-center gap-2 cursor-pointer text-[11px] font-medium text-foreground select-none">
                         <input
                           type="checkbox"
                           checked={sendSmsNotification}
                           onChange={(e) => setSendSmsNotification(e.target.checked)}
-                          className="rounded border-border text-orange-600 focus:ring-orange-500 h-4 w-4"
+                          className="rounded border-border text-orange-600 focus:ring-orange-500 h-3.5 w-3.5"
                         />
-                        <span>Send SMS Token Confirmation &amp; Google Map navigation to caller mobile</span>
+                        <span>Send SMS Token Confirmation &amp; Map link</span>
                       </label>
-                      <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-foreground select-none">
+                      <label className="flex items-center gap-2 cursor-pointer text-[11px] font-medium text-foreground select-none">
                         <input
                           type="checkbox"
                           checked={bringDocsChecked}
                           onChange={(e) => setBringDocsChecked(e.target.checked)}
-                          className="rounded border-border text-orange-600 focus:ring-orange-500 h-4 w-4"
+                          className="rounded border-border text-orange-600 focus:ring-orange-500 h-3.5 w-3.5"
                         />
-                        <span>Instruct patient to carry ESIC Pehchan / Insurance card &amp; prior prescriptions</span>
+                        <span>Instruct patient to carry ESIC Pehchan card &amp; prior Rx</span>
                       </label>
                     </div>
                   </form>

@@ -53,6 +53,7 @@ import {
 import { toast } from "sonner";
 import { logSystemActivity } from "@/lib/activityLogger";
 import { getBookingDb, getOldBookingDb, getFirestoreDb, getSecondaryBookingDb, setBookingFailoverActive } from "@/lib/firebase";
+import { commitAtomicAppointment } from "@/lib/atomicBooking";
 import { collection, onSnapshot, query, orderBy, limit, doc, setDoc, deleteDoc, getDoc, getDocs, runTransaction, where } from "firebase/firestore";
 import {
   isSlotInPast,
@@ -2193,58 +2194,29 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         staffMap
       );
 
-      let unifiedToken = "";
-      let appointmentDocId = "";
-
-      if (bDb) {
-        try {
-          const counterDocRef = doc(bDb, "counters", "bookingSequence");
-          const txRes = await runTransaction(bDb, async (transaction) => {
-            const counterSnap = await transaction.get(counterDocRef);
-            let nextSeq = 1;
-            if (counterSnap.exists()) {
-              const currentLast = counterSnap.data().lastSeq;
-              nextSeq = (typeof currentLast === "number" && !isNaN(currentLast) && currentLast > 0) ? currentLast + 1 : 1;
-            }
-            const suffix = (manualBookingModal.dispensaryName || "").toLowerCase().includes("hospital") ? "HOSP" : "DISP";
-            let tokenCand = `ESI-${String(nextSeq).padStart(6, "0")}-${suffix}`;
-            let docIdCand = tokenCand.replace(/[^a-zA-Z0-9_-]/g, "_");
-            let targetDocRef = doc(bDb, "dispensary_appointments", docIdCand);
-            let targetSnap = await transaction.get(targetDocRef);
-            while (targetSnap.exists()) {
-              nextSeq += 1;
-              tokenCand = `ESI-${String(nextSeq).padStart(6, "0")}-${suffix}`;
-              docIdCand = tokenCand.replace(/[^a-zA-Z0-9_-]/g, "_");
-              targetDocRef = doc(bDb, "dispensary_appointments", docIdCand);
-              targetSnap = await transaction.get(targetDocRef);
-            }
-            transaction.set(counterDocRef, {
-              lastSeq: nextSeq,
-              updatedAt: Date.now(),
-              lastAssignedToken: tokenCand,
-            }, { merge: true });
-            return { confirmedToken: tokenCand, confirmedDocId: docIdCand };
-          });
-          if (txRes?.confirmedToken) {
-            unifiedToken = txRes.confirmedToken;
-            appointmentDocId = txRes.confirmedDocId;
-          }
-        } catch (e) {
-          console.warn("Manual booking atomic transaction warning:", e);
+      const suffix = (manualBookingModal.dispensaryName || "").toLowerCase().includes("hospital") ? "HOSP" : "DISP";
+      let maxLocalSeq = 0;
+      appointments.forEach((a) => {
+        const t = String(a?.tokenNo || a?.referenceNo || a?.id || "").trim();
+        const m = t.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (n > maxLocalSeq && n < 200000) maxLocalSeq = n;
         }
-      }
+      });
 
-      if (!unifiedToken) {
-        const tsSeq = String(Date.now()).slice(-6);
-        const rand = String(Math.floor(10 + Math.random() * 90));
-        unifiedToken = `ESI-${tsSeq}${rand}-DISP`;
-        appointmentDocId = unifiedToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-      }
-
-      const payload = {
-        id: appointmentDocId,
-        tokenNo: unifiedToken,
-        referenceNo: unifiedToken,
+      const buildManualPayload = ({
+        tokenNo: tok,
+        docId: dId,
+        timeSlot: finalSlot,
+      }: {
+        tokenNo: string;
+        docId: string;
+        timeSlot: string;
+      }) => ({
+        id: dId,
+        tokenNo: tok,
+        referenceNo: tok,
         patientName: manualBookingModal.patientName.trim(),
         ipName: manualBookingModal.patientName.trim(),
         phone: manualBookingModal.phone.trim(),
@@ -2256,7 +2228,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         facilityName: manualBookingModal.dispensaryName,
         department: manualBookingModal.department || "General Medicine / Primary Care OPD",
         date: targetDate,
-        timeSlot: targetSlot,
+        timeSlot: finalSlot,
         chiefComplaint: manualBookingModal.chiefComplaint.trim() || "OPD Consultation",
         purpose: manualBookingModal.chiefComplaint.trim() || "OPD Consultation",
         notes: manualBookingModal.notes.trim() || "Booked manually by Triage Agent",
@@ -2319,16 +2291,57 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
           },
         ],
         pastCallsCount: 1,
-      };
+      });
 
-      // 1. Direct write to ekmsbooking (instant Live Firebase sync to Reception & Doctor desks)
-      try {
-        const bDb = getBookingDb();
-        if (bDb) {
-          await setDoc(doc(bDb, "dispensary_appointments", appointmentDocId), payload, { merge: true });
+      let unifiedToken = "";
+      let appointmentDocId = "";
+      let payload: any = null;
+      let alreadyCommittedToPrimary = false;
+
+      if (bDb) {
+        const atomicRes = await commitAtomicAppointment({
+          db: bDb,
+          prefix: "ESI",
+          suffix,
+          requestedDate: targetDate,
+          requestedSlot: targetSlot,
+          facilityName: manualBookingModal.dispensaryName,
+          minFloorSeq: maxLocalSeq,
+          autoBumpSlot: true,
+          buildRecord: buildManualPayload,
+        });
+
+        if (atomicRes.errorCode === "NO_SLOTS_AVAILABLE") {
+          setActionLoading(false);
+          toast.error(atomicRes.errorMessage || `All slots at ${manualBookingModal.dispensaryName} for ${targetDate} are booked.`);
+          return;
         }
-      } catch (bErr) {
-        console.warn("Direct bookingDb save notice:", bErr);
+
+        if (atomicRes.committed && atomicRes.tokenNo) {
+          unifiedToken = atomicRes.tokenNo;
+          appointmentDocId = atomicRes.docId;
+          payload = atomicRes.record;
+          alreadyCommittedToPrimary = true;
+          if (atomicRes.slotWasBumped) {
+            toast.info(`Slot ${targetSlot} was just booked simultaneously. Assigned next available slot: ${atomicRes.timeSlot}`);
+          }
+        }
+      }
+
+      if (!unifiedToken || !payload) {
+        const nextNum = maxLocalSeq > 0 ? maxLocalSeq + 1 : parseInt(String(Date.now()).slice(-6), 10);
+        unifiedToken = `ESI-${String(nextNum).padStart(6, "0")}-${suffix}`;
+        appointmentDocId = unifiedToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+        payload = buildManualPayload({ tokenNo: unifiedToken, docId: appointmentDocId, timeSlot: targetSlot });
+      }
+
+      // 1. Direct write to ekmsbooking only if atomic transaction did not already commit it
+      if (!alreadyCommittedToPrimary && bDb) {
+        try {
+          await setDoc(doc(bDb, "dispensary_appointments", appointmentDocId), payload, { merge: true });
+        } catch (bErr) {
+          console.warn("Direct bookingDb save notice:", bErr);
+        }
       }
 
       // 2. Direct write to Safety Backup ekmsbooking & Secondary DB & Primary Triage database

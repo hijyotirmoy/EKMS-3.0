@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
-import { doc, getDoc, setDoc, runTransaction } from "firebase/firestore";
+import { doc, getDoc, getDocs, setDoc, runTransaction, collection, query, orderBy, limit } from "firebase/firestore";
 import { getActiveBookingDb, getOldBookingDb, getCasesSettingsDb } from "@/lib/firebase";
 
 export const dynamic = "force-dynamic";
@@ -31,7 +31,6 @@ function getMaxSeqFromLocalRecords(): number {
         let max = 0;
         for (const item of list) {
           const t = String(item.booking_ref_id || item.reference_id || item.tokenNo || "").trim();
-          // Strictly match production canonical ESI tokens (e.g. ESI-000098-DISP), ignore obsolete ESIC-*
           const m = t.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
           if (m) {
             const num = parseInt(m[1], 10);
@@ -66,8 +65,37 @@ function saveStoredFileSeq(seq: number, token: string) {
       JSON.stringify({ lastSeq: seq, lastToken: token, updatedAt: new Date().toISOString() }, null, 2),
       "utf8"
     );
-  } catch (e: any) {
-    console.warn("Failed to write booking_sequence.json:", e?.message);
+  } catch (_) {
+    // Vercel serverless filesystem is read-only; Firestore transaction is authoritative
+  }
+}
+
+/**
+ * Scan the 20 most recent appointments in Firestore so a cold container never
+ * issues a sequence number lower than existing live appointments.
+ */
+async function getRecentFirestoreHighWater(primaryDb: any): Promise<number> {
+  try {
+    const snap = await Promise.race([
+      getDocs(query(collection(primaryDb, "dispensary_appointments"), orderBy("createdAt", "desc"), limit(20))),
+      new Promise<any>((_, reject) => setTimeout(() => reject(new Error("timeout")), 800)),
+    ]).catch(() => null);
+
+    let max = 0;
+    if (snap?.forEach) {
+      snap.forEach((d: any) => {
+        const data = d.data ? d.data() : {};
+        const tok = String(data.tokenNo || data.referenceNo || d.id || "").trim();
+        const m = tok.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (n > max && n < 200000) max = n;
+        }
+      });
+    }
+    return max;
+  } catch (_) {
+    return 0;
   }
 }
 
@@ -83,7 +111,6 @@ export async function POST(request: NextRequest) {
 }
 
 async function handleGenerateToken(request: NextRequest): Promise<NextResponse> {
-  // Use sequential mutex queue so concurrent simultaneous requests execute strictly one-by-one!
   return new Promise<NextResponse>((resolve) => {
     sequenceMutex = sequenceMutex
       .then(() => processTokenRequest(request))
@@ -124,68 +151,128 @@ async function processTokenRequest(request: NextRequest): Promise<NextResponse> 
     }
   } catch (_) {}
 
-  // 1. Gather highest known sequence from all local stores, memory, and Firestore
   const fileSeq = getStoredFileSeq();
   const recordsMaxSeq = getMaxSeqFromLocalRecords();
-  const safeFloor = 1;
+  let floorHighest = Math.max(inMemoryLastSeq, fileSeq, recordsMaxSeq, 0);
 
-  let currentHighest = Math.max(inMemoryLastSeq, fileSeq, recordsMaxSeq, safeFloor - 1);
+  const primaryDb = getActiveBookingDb() || getCasesSettingsDb();
 
-  // Fast check of global Firestore counter
-  try {
-    const primaryDb = getActiveBookingDb() || getCasesSettingsDb();
+  // Preview / Peek mode: read-only check
+  if (isPreview) {
+    let previewHighest = floorHighest;
     if (primaryDb) {
-      const snap = await Promise.race([
-        getDoc(doc(primaryDb, "counters", "bookingSequence")),
-        new Promise<any>((_, reject) => setTimeout(() => reject(new Error("timeout")), 400)),
-      ]).catch(() => null);
+      try {
+        const [counterSnap, recentHigh] = await Promise.all([
+          getDoc(doc(primaryDb, "counters", "bookingSequence")).catch(() => null),
+          getRecentFirestoreHighWater(primaryDb),
+        ]);
+        const cSeq = counterSnap?.exists() ? Number(counterSnap.data()?.lastSeq || 0) : 0;
+        if (cSeq > previewHighest && cSeq < 200000) previewHighest = cSeq;
+        if (recentHigh > previewHighest && recentHigh < 200000) previewHighest = recentHigh;
+      } catch (_) {}
+    }
+    const nextSeq = previewHighest + 1;
+    const tokenNo = `${prefix}-${String(nextSeq).padStart(6, "0")}-${suffix}`;
+    return NextResponse.json(
+      {
+        success: true,
+        tokenNo,
+        seq: nextSeq,
+        docId: tokenNo.replace(/[^a-zA-Z0-9_-]/g, "_"),
+        preview: true,
+      },
+      { status: 200, headers: corsHeaders() }
+    );
+  }
 
-      if (snap?.exists()) {
-        const last = snap.data()?.lastSeq;
-        if (typeof last === "number" && last > currentHighest && last < 200000) {
-          currentHighest = last;
-        }
+  // Atomic mode: run an awaited Firestore Transaction so concurrent serverless instances
+  // NEVER receive the same token number.
+  let nextSeq = 0;
+  let tokenNo = "";
+  let docId = "";
+
+  if (primaryDb) {
+    try {
+      // Seed floor with recent high-water mark from Firestore in case counter ever lagged behind
+      const recentHigh = await getRecentFirestoreHighWater(primaryDb);
+      if (recentHigh > floorHighest && recentHigh < 200000) {
+        floorHighest = recentHigh;
       }
+
+      const counterRef = doc(primaryDb, "counters", "bookingSequence");
+      const txResult = await runTransaction(primaryDb, async (transaction) => {
+        const counterSnap = await transaction.get(counterRef);
+        let counterLast = 0;
+        if (counterSnap.exists()) {
+          const val = Number(counterSnap.data()?.lastSeq);
+          if (!isNaN(val) && val > 0 && val < 200000) {
+            counterLast = val;
+          }
+        }
+
+        let candidateSeq = Math.max(counterLast, floorHighest) + 1;
+        let candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+        let candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+
+        // Verify the appointment document does not already exist (all reads before writes!)
+        let checks = 0;
+        while (checks < 15) {
+          const apptRef = doc(primaryDb, "dispensary_appointments", candidateDocId);
+          const apptSnap = await transaction.get(apptRef);
+          if (!apptSnap.exists()) {
+            break;
+          }
+          checks++;
+          candidateSeq++;
+          candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+          candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+        }
+
+        transaction.set(
+          counterRef,
+          {
+            lastSeq: candidateSeq,
+            lastAssignedToken: candidateToken,
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
+
+        return { seq: candidateSeq, tokenNo: candidateToken, docId: candidateDocId };
+      });
+
+      nextSeq = txResult.seq;
+      tokenNo = txResult.tokenNo;
+      docId = txResult.docId;
+    } catch (txErr: any) {
+      console.warn("Atomic next-token transaction warning:", txErr?.message || txErr);
+    }
+  }
+
+  // Fallback if Firestore transaction failed (offline / extreme outage)
+  if (!tokenNo) {
+    nextSeq = floorHighest + 1;
+    tokenNo = `${prefix}-${String(nextSeq).padStart(6, "0")}-${suffix}`;
+    docId = tokenNo.replace(/[^a-zA-Z0-9_-]/g, "_");
+  }
+
+  inMemoryLastSeq = Math.max(inMemoryLastSeq, nextSeq);
+  saveStoredFileSeq(nextSeq, tokenNo);
+
+  // Sync secondary backup counter safely (best effort, awaited with short timeout)
+  try {
+    const backupDb = getOldBookingDb();
+    if (backupDb) {
+      await Promise.race([
+        setDoc(
+          doc(backupDb, "counters", "bookingSequence"),
+          { lastSeq: nextSeq, lastAssignedToken: tokenNo, updatedAt: Date.now() },
+          { merge: true }
+        ),
+        new Promise((res) => setTimeout(res, 250)),
+      ]).catch(() => {});
     }
   } catch (_) {}
-
-  const nextSeq = currentHighest + 1;
-
-  const tokenNo = `${prefix}-${String(nextSeq).padStart(6, "0")}-${suffix}`;
-  const docId = tokenNo.replace(/[^a-zA-Z0-9_-]/g, "_");
-
-  if (!isPreview) {
-    inMemoryLastSeq = nextSeq;
-    // 2. Persist to local sequence store immediately (synchronous < 1ms)
-    saveStoredFileSeq(nextSeq, tokenNo);
-
-    // 3. Fast non-blocking background synchronization to Firestore
-    (async () => {
-      try {
-        const primaryDb = getActiveBookingDb() || getCasesSettingsDb();
-        if (primaryDb) {
-          const counterRef = doc(primaryDb, "counters", "bookingSequence");
-          await setDoc(
-            counterRef,
-            {
-              lastSeq: nextSeq,
-              lastAssignedToken: tokenNo,
-              updatedAt: Date.now(),
-            },
-            { merge: true }
-          ).catch(() => {});
-        }
-        const backupDb = getOldBookingDb();
-        if (backupDb) {
-          await setDoc(
-            doc(backupDb, "counters", "bookingSequence"),
-            { lastSeq: nextSeq, lastAssignedToken: tokenNo, updatedAt: Date.now() },
-            { merge: true }
-          ).catch(() => {});
-        }
-      } catch (_) {}
-    })();
-  }
 
   return NextResponse.json(
     {
