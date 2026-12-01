@@ -40,7 +40,7 @@ export default function AgentLayout({ children }: { children: React.ReactNode })
 
         <main
           className={`flex-1 w-full max-w-full overflow-x-hidden transition-[padding] duration-250 ease-out will-change-[padding] min-h-[calc(100vh-56px)] flex flex-col ${
-            isSidebarOpen ? "lg:pl-64" : "lg:pl-[72px]"
+            isSidebarOpen ? "lg:pl-[268px]" : "lg:pl-[72px]"
           }`}
         >
           <div className="flex-1 w-full max-w-full px-3 sm:px-6 lg:px-8 py-3 sm:py-6 overflow-x-hidden">

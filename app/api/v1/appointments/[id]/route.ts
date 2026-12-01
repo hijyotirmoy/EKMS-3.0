@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { doc, getDoc, updateDoc, setDoc, deleteDoc, collection, query, where, getDocs } from "firebase/firestore";
-import { bookingDb } from "@/lib/firebase";
+import { bookingDb, getActiveBookingDb, getOldBookingDb, getFirestoreDb } from "@/lib/firebase";
 import { validateApiKey, corsHeaders } from "@/lib/apiKeyAuth";
 import { extractIpNumber } from "@/lib/appointmentTypes";
 import { getTriageBaseUrl } from "@/lib/triageSync";
+import { atomicRescheduleSlotLock, atomicReleaseSlotLock, isDbQuotaExhausted } from "@/lib/atomicBooking";
 
 export const dynamic = "force-dynamic";
 
@@ -15,22 +16,25 @@ export async function OPTIONS() {
 }
 
 async function findAppointmentDoc(idOrToken: string) {
+  const activeDb = [getActiveBookingDb(), bookingDb, getOldBookingDb(), getFirestoreDb()].find(
+    (d) => d && !isDbQuotaExhausted(d)
+  ) || bookingDb;
   const cleanId = idOrToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const directRef = doc(bookingDb, "dispensary_appointments", cleanId);
+  const directRef = doc(activeDb, "dispensary_appointments", cleanId);
   const directSnap = await getDoc(directRef);
   if (directSnap.exists()) {
     return { ref: directRef, data: { id: directSnap.id, ...directSnap.data() } };
   }
 
   // Also query by tokenNo or referenceNo if direct docId didn't match
-  const qToken = query(collection(bookingDb, "dispensary_appointments"), where("tokenNo", "==", idOrToken));
+  const qToken = query(collection(activeDb, "dispensary_appointments"), where("tokenNo", "==", idOrToken));
   const snapToken = await getDocs(qToken);
   if (!snapToken.empty) {
     const d = snapToken.docs[0];
     return { ref: d.ref, data: { id: d.id, ...d.data() } };
   }
 
-  const qRef = query(collection(bookingDb, "dispensary_appointments"), where("referenceNo", "==", idOrToken));
+  const qRef = query(collection(activeDb, "dispensary_appointments"), where("referenceNo", "==", idOrToken));
   const snapRef = await getDocs(qRef);
   if (!snapRef.empty) {
     const d = snapRef.docs[0];
@@ -178,6 +182,31 @@ export async function PATCH(
     if (body.redFlags !== undefined) updatePayload.redFlags = body.redFlags;
     if (body.past3Calls !== undefined) updatePayload.past3Calls = body.past3Calls;
 
+    if (body.timeSlot !== undefined || body.date !== undefined) {
+      const targetFac = (target.data as any)?.dispensaryName || (target.data as any)?.facilityName || "";
+      const newDate = String(body.date ?? (target.data as any)?.date ?? "");
+      const newSlot = String(body.timeSlot ?? (target.data as any)?.timeSlot ?? "");
+      if (targetFac && newDate && newSlot && (newDate !== (target.data as any)?.date || newSlot !== (target.data as any)?.timeSlot)) {
+        const lockRes = await atomicRescheduleSlotLock({
+          dbs: [getActiveBookingDb(), bookingDb, getOldBookingDb(), getFirestoreDb()].filter(Boolean),
+          oldFacilityName: targetFac,
+          oldDate: (target.data as any)?.date,
+          oldSlot: (target.data as any)?.timeSlot,
+          newFacilityName: targetFac,
+          newDate,
+          newSlot,
+          tokenNo: String((target.data as any)?.tokenNo || params.id),
+          docId: String(target.data?.id || params.id),
+        });
+        if (!lockRes.ok) {
+          return NextResponse.json(
+            { success: false, error: lockRes.errorMessage || "Target slot is already booked." },
+            { status: 409, headers: corsHeaders() }
+          );
+        }
+      }
+    }
+
     await updateDoc(target.ref, updatePayload);
 
     return NextResponse.json(
@@ -263,6 +292,13 @@ export async function DELETE(
       updatedBy: authRes.keyDoc?.name || "API",
       updatedAt: Date.now(),
     });
+
+    await atomicReleaseSlotLock({
+      dbs: [getActiveBookingDb(), bookingDb, getOldBookingDb(), getFirestoreDb()].filter(Boolean),
+      facilityName: (target.data as any)?.dispensaryName || (target.data as any)?.facilityName,
+      dateStr: (target.data as any)?.date,
+      timeSlot: (target.data as any)?.timeSlot,
+    }).catch(() => {});
 
     return NextResponse.json(
       {

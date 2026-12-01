@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { doc, onSnapshot } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { db, bookingDb, getBookingDb } from "@/lib/firebase";
 import { Sparkles, RefreshCw, X, Rocket, CheckCircle2, ArrowRight } from "lucide-react";
 
 export const APP_BUILD_VERSION = "3.0.3";
@@ -30,6 +30,8 @@ export default function AppUpdateBanner() {
   const [changelog, setChangelog] = useState<string>("");
   const [dismissed, setDismissed] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [remoteRefreshNotice, setRemoteRefreshNotice] = useState<{ reason: string; by: string } | null>(null);
+  const pageLoadedAtRef = useRef<number>(Date.now());
 
   const handleUpdate = useCallback(async () => {
     setIsUpdating(true);
@@ -143,6 +145,78 @@ export default function AppUpdateBanner() {
       } catch (_) {}
     };
   }, []);
+
+  // Real-time Remote Hard Refresh listener pushed from Admin System Settings
+  useEffect(() => {
+    const targetDb = getBookingDb() || bookingDb;
+    if (!targetDb) return;
+
+    const unsub = onSnapshot(
+      doc(targetDb, "system_sync", "remote_refresh"),
+      async (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() || {};
+        const refreshId = String(data.refreshId || "").trim();
+        const triggeredAt = Number(data.triggeredAt || 0);
+        if (!refreshId || !triggeredAt) return;
+
+        // Only reload windows that were ALREADY open BEFORE the admin pushed the refresh
+        if (triggeredAt <= pageLoadedAtRef.current) return;
+
+        try {
+          const lastApplied = localStorage.getItem("ekms_last_remote_refresh_id");
+          if (lastApplied === refreshId) return;
+          localStorage.setItem("ekms_last_remote_refresh_id", refreshId);
+        } catch (_) {}
+
+        setRemoteRefreshNotice({
+          reason: String(data.reason || "System update pushed by Administrator."),
+          by: String(data.triggeredBy || "Administrator"),
+        });
+
+        try {
+          if (typeof window !== "undefined") {
+            if ("caches" in window) {
+              const names = await caches.keys();
+              await Promise.all(names.map((n) => caches.delete(n)));
+            }
+            if ("serviceWorker" in navigator) {
+              const regs = await navigator.serviceWorker.getRegistrations();
+              await Promise.all(regs.map((r) => r.unregister()));
+            }
+          }
+        } catch (_) {}
+
+        setTimeout(() => {
+          if (typeof window !== "undefined") {
+            window.location.reload();
+          }
+        }, 1500);
+      },
+      () => {}
+    );
+
+    return () => {
+      try {
+        if (typeof unsub === "function") unsub();
+      } catch (_) {}
+    };
+  }, []);
+
+  if (remoteRefreshNotice) {
+    return (
+      <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="w-full max-w-sm bg-slate-900 border border-blue-500/40 rounded-3xl p-6 text-center text-white shadow-2xl space-y-3">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400">
+            <RefreshCw className="w-6 h-6 animate-spin" />
+          </div>
+          <h3 className="text-base font-bold">Applying System Refresh...</h3>
+          <p className="text-xs text-slate-300 leading-relaxed">{remoteRefreshNotice.reason}</p>
+          <p className="text-[11px] text-slate-400">Pushed by {remoteRefreshNotice.by}</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!updateAvailable || dismissed) return null;
 

@@ -6,7 +6,7 @@ import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { collection, query, where, getDocs, doc, onSnapshot, orderBy, limit } from "firebase/firestore";
-import { db, bookingDb } from "@/lib/firebase";
+import { db, bookingDb, getActiveBookingDb } from "@/lib/firebase";
 import { getCachedData, setCachedData, clearCachedData } from "@/lib/firestoreCache";
 import { getOrFetchCollection } from "@/lib/cache";
 import { isDispensaryMatch, isNonClinicalAppointment, getEffectiveAppointmentStage } from "@/lib/appointmentTypes";
@@ -255,9 +255,11 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
 
     const staffDispensary = (userProfile as any)?.dispensaryName || "";
 
+    const targetBookingDb = getActiveBookingDb() || bookingDb;
     const q = query(
-      collection(bookingDb, "dispensary_appointments"),
-      orderBy("createdAt", "desc")
+      collection(targetBookingDb, "dispensary_appointments"),
+      orderBy("createdAt", "desc"),
+      limit(250)
     );
 
     const unsub = onSnapshot(
@@ -690,7 +692,7 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
           2. FULL DRAWER SIDEBAR (EXPANDED OR MOBILE OVERLAY)
           ---------------------------------------------------- */}
       <aside
-        className={`fixed top-14 left-0 bottom-0 w-64 bg-white border-r border-slate-200 z-40 overflow-y-auto transition-transform duration-300 ease-in-out flex flex-col justify-between select-none ${
+        className={`fixed top-14 left-0 bottom-0 w-[268px] bg-white border-r border-slate-200 z-40 overflow-y-auto transition-transform duration-300 ease-in-out flex flex-col justify-between select-none ${
           isOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >

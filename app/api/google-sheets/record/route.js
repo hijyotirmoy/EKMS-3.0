@@ -333,8 +333,12 @@ export async function POST(request) {
     // 3. Forward to Google Apps Script Webhook with timeout protection and retry
     const defaultWebhook =
       "https://script.google.com/macros/s/AKfycbzzk3DPzW9urW_i350_Kq5Sm1rPw9pcha6pEafuTowHH1Vcbl08vRxWX89qnlJgTjQP6w/exec";
+    const rawWebhook =
+      body.webhook_url && /^https:\/\/(script\.google\.com|script\.googleusercontent\.com)\//i.test(String(body.webhook_url).trim())
+        ? String(body.webhook_url).trim()
+        : "";
     const webhookUrl =
-      body.webhook_url ||
+      rawWebhook ||
       process.env.GOOGLE_SHEETS_WEBHOOK_URL ||
       process.env.NEXT_PUBLIC_GOOGLE_SHEETS_WEBHOOK_URL ||
       defaultWebhook;

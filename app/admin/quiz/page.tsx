@@ -299,7 +299,7 @@ export default function AdminQuizPage() {
             quiz.id === scoreKey ||
             quiz.id === ("Q" + scoreKey) ||
             scoreKey === ("Q" + quiz.id) ||
-            quiz.id.replace(/\\D/g, "") === scoreKey.replace(/\\D/g, "")
+            quiz.id.replace(/\D/g, "") === scoreKey.replace(/\D/g, "")
         );
         const resolvedQuizId = q?.id || scoreKey;
         if (processedQuizIds.has(resolvedQuizId)) continue;

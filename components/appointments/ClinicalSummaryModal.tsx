@@ -358,10 +358,9 @@ function cleanDoctorName(val?: string): string {
 }
 
 export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalSummaryModalProps) {
-  if (!isOpen || !appointment) return null;
-
+  const appObj: any = appointment || {};
   const { getStaffName, getDoctorName } = useStaffDirectory();
-  const { clinicalRecord, past3Calls } = parseClinicalDossier(appointment);
+  const { clinicalRecord, past3Calls } = parseClinicalDossier(appObj);
   const [dispensaryVisits, setDispensaryVisits] = useState<any[]>([]);
   const [liveCalls, setLiveCalls] = useState<any[]>(past3Calls || []);
 
@@ -547,57 +546,57 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
   const { userProfile } = useAuth();
   const isStaff = isDispensaryStaffAccount(userProfile);
 
-  const appIp = extractIpNumber(appointment);
+  const appIp = extractIpNumber(appObj);
   const callerId = extractCallerId({
-    ...appointment,
-    clinicalRecord: clinicalRecord || appointment.clinicalRecord,
-    clinicalOverview: appointment.clinicalOverview,
+    ...appObj,
+    clinicalRecord: clinicalRecord || appObj.clinicalRecord,
+    clinicalOverview: appObj.clinicalOverview,
   });
 
-  const beneficiaryName = appointment.ipName || appointment.patientName || "Beneficiary";
+  const beneficiaryName = appObj.ipName || appObj.patientName || "Beneficiary";
 
   const complaints: string[] =
     clinicalRecord?.chiefComplaints && clinicalRecord.chiefComplaints.length > 0
       ? clinicalRecord.chiefComplaints
-      : appointment.chiefComplaint
-      ? [appointment.chiefComplaint]
-      : appointment.purpose
-      ? [appointment.purpose]
+      : appObj.chiefComplaint
+      ? [appObj.chiefComplaint]
+      : appObj.purpose
+      ? [appObj.purpose]
       : ["General OPD Consultation"];
 
   const redFlags: any[] =
     Array.isArray(clinicalRecord?.redFlags) && clinicalRecord.redFlags.length > 0
       ? clinicalRecord.redFlags.filter((f: any) => !/none reported/i.test(String(f)))
-      : Array.isArray(appointment.redFlags) && appointment.redFlags.length > 0
-      ? appointment.redFlags.filter((f: any) => !/none reported/i.test(String(f)))
+      : Array.isArray(appObj.redFlags) && appObj.redFlags.length > 0
+      ? appObj.redFlags.filter((f: any) => !/none reported/i.test(String(f)))
       : Array.isArray(liveCalls?.[0]?.red_flags) && liveCalls[0].red_flags.length > 0
       ? liveCalls[0].red_flags.filter((f: any) => !/none reported/i.test(String(f)))
       : [];
 
-  const isNonClinical = isNonClinicalAppointment(appointment);
+  const isNonClinical = isNonClinicalAppointment(appObj);
 
   const enquiryTypeVal =
-    (appointment as any).enquiryType ||
-    (appointment as any).enquiry_type ||
-    appointment.clinicalSummary?.match(/Enquiry Type:\s*([^\n]+)/i)?.[1]?.trim() ||
-    appointment.chiefComplaint?.match(/\[(.*?)\]/)?.[1]?.trim() ||
-    appointment.purpose?.match(/\[(.*?)\]/)?.[1]?.trim() ||
-    (appointment.chiefComplaint?.includes("Non-Clinical:")
-      ? appointment.chiefComplaint.replace(/Non-Clinical:\s*/i, "").trim()
+    appObj.enquiryType ||
+    appObj.enquiry_type ||
+    appObj.clinicalSummary?.match(/Enquiry Type:\s*([^\n]+)/i)?.[1]?.trim() ||
+    appObj.chiefComplaint?.match(/\[(.*?)\]/)?.[1]?.trim() ||
+    appObj.purpose?.match(/\[(.*?)\]/)?.[1]?.trim() ||
+    (appObj.chiefComplaint?.includes("Non-Clinical:")
+      ? appObj.chiefComplaint.replace(/Non-Clinical:\s*/i, "").trim()
       : null) ||
     "Medical Benefit";
 
   const chiefIssueVal =
-    (appointment as any).chiefIssue ||
-    (appointment as any).chief_issue ||
-    appointment.clinicalSummary?.match(/Chief Issue:\s*([^\n]+)/i)?.[1]?.trim() ||
-    appointment.chiefComplaint?.replace(/\[.*?\]\s*/, "")?.replace(/Non-Clinical:\s*/i, "")?.trim() ||
-    appointment.purpose?.replace(/\[.*?\]\s*/, "")?.trim() ||
+    appObj.chiefIssue ||
+    appObj.chief_issue ||
+    appObj.clinicalSummary?.match(/Chief Issue:\s*([^\n]+)/i)?.[1]?.trim() ||
+    appObj.chiefComplaint?.replace(/\[.*?\]\s*/, "")?.replace(/Non-Clinical:\s*/i, "")?.trim() ||
+    appObj.purpose?.replace(/\[.*?\]\s*/, "")?.trim() ||
     "General Enquiry";
 
   const remarksVal =
-    (appointment as any).remarks ||
-    appointment.clinicalSummary?.match(/Remarks:\s*([^\n]+)/i)?.[1]?.trim() ||
+    appObj.remarks ||
+    appObj.clinicalSummary?.match(/Remarks:\s*([^\n]+)/i)?.[1]?.trim() ||
     "";
 
   const unifiedHistory = useMemo(() => {
@@ -685,9 +684,11 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
 
   const meds = hasCRec && (clinicalRecord?.medications !== undefined || clinicalRecord?.anyMedication !== undefined)
     ? cleanValue(clinicalRecord.medications ?? clinicalRecord.anyMedication)
-    : cleanValue((appointment as any)?.medications) ||
+    : cleanValue(appObj.medications) ||
       cleanValue(liveCalls?.[0]?.medications) ||
       "";
+
+  if (!isOpen || !appointment) return null;
 
   return (
     <div

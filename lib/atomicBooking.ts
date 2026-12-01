@@ -256,16 +256,24 @@ async function runAtomicTransactionOnSingleDb(params: {
             }
           }
 
-          while (tokenChecks >= 0 && tokenChecks < 15) {
+          let foundFreeToken = tokenChecks < 0;
+          while (!foundFreeToken && tokenChecks < 40) {
             const apptCheckRef = doc(targetDb, "dispensary_appointments", candidateDocId);
             const apptCheckSnap = await transaction.get(apptCheckRef);
             if (!apptCheckSnap.exists()) {
+              foundFreeToken = true;
               break;
             }
             tokenChecks++;
             candidateSeq++;
             candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
             candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
+          }
+
+          if (!foundFreeToken) {
+            const err: any = new Error("Token collision check limit reached without finding unused doc.");
+            err.code = "aborted";
+            throw err;
           }
 
           // 1B. Resolve exact slot lock (starting with pre-fetched Batch 1 snap for slot[0])
@@ -532,7 +540,7 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
       if (!slotCandidates.some((c) => areSlotsMatching(c, s))) {
         slotCandidates.push(s);
       }
-      if (slotCandidates.length >= 20) break;
+      if (slotCandidates.length >= ALL_OPD_TIME_SLOTS.length) break;
     }
   }
 
@@ -580,5 +588,133 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
       errorCode: "ALL_DBS_EXHAUSTED",
       errorMessage: "All configured booking databases unavailable or quota-limited.",
     }
+  );
+}
+
+/**
+ * Atomically move an existing appointment's `slot_locks` reservation when rescheduling:
+ * checks new slot lock is free, cancels old slot lock, and claims new slot lock.
+ */
+export async function atomicRescheduleSlotLock(params: {
+  dbs: any[];
+  oldFacilityName?: string;
+  oldDate?: string;
+  oldSlot?: string;
+  newFacilityName: string;
+  newDate: string;
+  newSlot: string;
+  tokenNo: string;
+  docId: string;
+}): Promise<{ ok: boolean; errorCode?: string; errorMessage?: string }> {
+  const {
+    dbs,
+    oldFacilityName,
+    oldDate,
+    oldSlot,
+    newFacilityName,
+    newDate,
+    newSlot,
+    tokenNo,
+    docId,
+  } = params;
+
+  const newLockId = buildSlotLockId(newFacilityName, newDate, newSlot);
+  const oldLockId =
+    oldFacilityName && oldDate && oldSlot
+      ? buildSlotLockId(oldFacilityName, oldDate, oldSlot)
+      : "";
+
+  const healthyDbs = dbs.filter((d) => d && !isDbQuotaExhausted(d));
+  const primaryTarget = healthyDbs[0];
+  if (!primaryTarget) return { ok: true };
+
+  try {
+    await runTransaction(
+      primaryTarget,
+      async (tx) => {
+        const newLockRef = doc(primaryTarget, "slot_locks", newLockId);
+        const newLockSnap = await tx.get(newLockRef);
+        if (newLockSnap.exists()) {
+          const lockData = newLockSnap.data() || {};
+          const sameToken =
+            String(lockData.tokenNo || "").trim() === tokenNo ||
+            String(lockData.docId || "").trim() === docId;
+          if (!sameToken && lockData.status !== "cancelled") {
+            const linkedToken = String(lockData.tokenNo || lockData.docId || "").trim();
+            if (linkedToken) {
+              const linkedSnap = await tx.get(doc(primaryTarget, "dispensary_appointments", linkedToken));
+              const linkedStatus = String(linkedSnap.data()?.status || "").toLowerCase();
+              if (linkedSnap.exists() && linkedStatus !== "cancelled") {
+                const err: any = new Error(`Slot ${newSlot} is already locked for ${newFacilityName} on ${newDate}.`);
+                err.code = "SLOT_ALREADY_BOOKED";
+                throw err;
+              }
+            }
+          }
+        }
+
+        if (oldLockId && oldLockId !== newLockId) {
+          tx.set(
+            doc(primaryTarget, "slot_locks", oldLockId),
+            { status: "cancelled", updatedAt: Date.now() },
+            { merge: true }
+          );
+        }
+
+        tx.set(newLockRef, {
+          tokenNo,
+          docId,
+          date: newDate,
+          timeSlot: newSlot,
+          facilityName: newFacilityName,
+          status: "active",
+          updatedAt: Date.now(),
+        });
+      },
+      { maxAttempts: 1 }
+    );
+    return { ok: true };
+  } catch (err: any) {
+    if (err?.code === "SLOT_ALREADY_BOOKED") {
+      return { ok: false, errorCode: err.code, errorMessage: err.message };
+    }
+    if (isQuotaOrRateLimitError(err)) markDbQuotaExhausted(primaryTarget);
+    return { ok: true };
+  }
+}
+
+/**
+ * Mark an appointment's `slot_locks` doc as cancelled across healthy DBs so the time slot opens immediately.
+ */
+export async function atomicReleaseSlotLock(params: {
+  dbs: any[];
+  facilityName?: string;
+  dateStr?: string;
+  timeSlot?: string;
+}): Promise<void> {
+  const { dbs, facilityName, dateStr, timeSlot } = params;
+  if (!facilityName || !dateStr || !timeSlot) return;
+  const lockId = buildSlotLockId(facilityName, dateStr, timeSlot);
+  const seen = new Set<string>();
+  await Promise.allSettled(
+    dbs
+      .filter((d) => {
+        if (!d || isDbQuotaExhausted(d)) return false;
+        const k = getDbProjectKey(d);
+        if (k && seen.has(k)) return false;
+        if (k) seen.add(k);
+        return true;
+      })
+      .map((targetDb) =>
+        runTransaction(
+          targetDb,
+          async (tx) => {
+            tx.set(doc(targetDb, "slot_locks", lockId), { status: "cancelled", updatedAt: Date.now() }, { merge: true });
+          },
+          { maxAttempts: 1 }
+        ).catch((e: any) => {
+          if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(targetDb);
+        })
+      )
   );
 }

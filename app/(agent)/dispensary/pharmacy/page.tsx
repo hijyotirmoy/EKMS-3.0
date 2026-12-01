@@ -12,7 +12,7 @@ import {
   where,
   getDocs,
 } from "firebase/firestore";
-import { db, bookingDb } from "@/lib/firebase";
+import { db, bookingDb, getBookingDb, getOldBookingDb } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
 import { AppointmentRecord, isDispensaryMatch, isNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage } from "@/lib/appointmentTypes";
@@ -110,10 +110,11 @@ export default function PharmacyDeskPage() {
   const staffDispensary = (userProfile as any)?.dispensaryName || "";
   const isDispensaryStaff = Boolean(staffDispensary);
 
-  // Live query from bookingDb
+  // Live query from active bookingDb
   useEffect(() => {
+    const activeDb = getBookingDb() || bookingDb;
     const q = query(
-      collection(bookingDb, "dispensary_appointments"),
+      collection(activeDb, "dispensary_appointments"),
       orderBy("createdAt", "desc"),
       limit(150)
     );
@@ -156,9 +157,14 @@ export default function PharmacyDeskPage() {
       if (isDispensaryStaff && !isDispensaryMatch(apt.dispensaryName, staffDispensary)) {
         return false;
       }
+
+      const aptDate = apt.date || apt.appointmentDate || "";
+      if (selectedDate && aptDate !== selectedDate) {
+        return false;
+      }
       return true;
     });
-  }, [appointments, isDispensaryStaff, staffDispensary]);
+  }, [appointments, isDispensaryStaff, staffDispensary, selectedDate]);
 
   const filteredList = useMemo(() => {
     return scopedList.filter((apt) => {
@@ -259,8 +265,9 @@ export default function PharmacyDeskPage() {
         dispensed: true,
       }));
 
-      const docRef = doc(bookingDb, "dispensary_appointments", activePatient.id);
-      await updateDoc(docRef, {
+      const activeDb = getBookingDb() || bookingDb;
+      const docRef = doc(activeDb, "dispensary_appointments", activePatient.id);
+      const dispPayload = {
         status: "completed",
         prescriptions: updatedPrescriptions,
         dispensedAt: now,
@@ -268,48 +275,39 @@ export default function PharmacyDeskPage() {
         dispensedByEmail: user?.email || "",
         dispensationNotes: dispensationNotes.trim(),
         updatedAt: now,
-      });
+      };
+      await updateDoc(docRef, dispPayload);
 
-      // Synchronize to main db and any duplicate token entries across all databases for the same patient only
+      // Synchronize to main db, backup db, and any duplicate token entries for the same patient only
       const tIdentifier = activePatient.tokenNo || activePatient.referenceNo;
       if (tIdentifier) {
         try {
-          const qB = query(collection(bookingDb, "dispensary_appointments"), where("tokenNo", "==", tIdentifier));
+          const qB = query(collection(activeDb, "dispensary_appointments"), where("tokenNo", "==", tIdentifier));
           const snapB = await getDocs(qB);
-          snapB.forEach(async (d) => {
-            if (d.id !== activePatient.id) {
-              const dData = d.data();
-              const isSamePatient = (
-                (dData.phone && dData.phone === (activePatient.phone || (activePatient as any).patientPhone)) ||
-                (dData.ipNumber && dData.ipNumber === (activePatient.ipNumber || (activePatient as any).ipNo)) ||
-                (dData.patientName && dData.patientName.toLowerCase().trim() === (activePatient.patientName || activePatient.ipName || "").toLowerCase().trim())
-              );
-              if (isSamePatient) {
-                await updateDoc(d.ref, {
-                  status: "completed",
-                  prescriptions: updatedPrescriptions,
-                  dispensedAt: now,
-                  dispensedBy: pharmacistName,
-                  dispensationNotes: dispensationNotes.trim(),
-                  updatedAt: now,
-                }).catch(() => {});
+          await Promise.all(
+            snapB.docs.map(async (d) => {
+              if (d.id !== activePatient.id) {
+                const dData = d.data();
+                const isSamePatient = (
+                  (dData.phone && dData.phone === (activePatient.phone || (activePatient as any).patientPhone)) ||
+                  (dData.ipNumber && dData.ipNumber === (activePatient.ipNumber || (activePatient as any).ipNo)) ||
+                  (dData.patientName && dData.patientName.toLowerCase().trim() === (activePatient.patientName || activePatient.ipName || "").toLowerCase().trim())
+                );
+                if (isSamePatient) {
+                  await updateDoc(d.ref, dispPayload).catch(() => {});
+                }
               }
-            }
-          });
-        } catch (e) {}
-
-        try {
-          const docRefDb = doc(db, "dispensary_appointments", activePatient.id);
-          await updateDoc(docRefDb, {
-            status: "completed",
-            prescriptions: updatedPrescriptions,
-            dispensedAt: now,
-            dispensedBy: pharmacistName,
-            dispensationNotes: dispensationNotes.trim(),
-            updatedAt: now,
-          }).catch(() => {});
+            })
+          );
         } catch (e) {}
       }
+
+      const oldDb = getOldBookingDb();
+      await Promise.allSettled(
+        [db, oldDb]
+          .filter((d) => d && d !== activeDb)
+          .map((targetDb) => updateDoc(doc(targetDb, "dispensary_appointments", activePatient.id), dispPayload).catch(() => {}))
+      );
 
       // Automatically sync completed dispensation to Google Sheets
       syncAppointmentUpdateToSheet(

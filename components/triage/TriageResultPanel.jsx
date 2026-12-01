@@ -488,11 +488,8 @@ export const TriageResultPanel = ({
   isCrmPage = false,
   isAppointmentTab = false,
 }) => {
-  if (loading) return <Loading />;
-  if (!result) return <Empty />;
-
-  const { triage: t, nearest_facilities: facs, resolved_location: loc } = result;
-  const s = urgencyStyle(t.urgency_level);
+  const { triage: t = {}, nearest_facilities: facs = [], resolved_location: loc = null } = result || {};
+  const s = urgencyStyle(t?.urgency_level || "Mild");
 
   const [searchPincode, setSearchPincode] = useState("");
   const [largeViewSearchPin, setLargeViewSearchPin] = useState("");
@@ -1780,6 +1777,9 @@ export const TriageResultPanel = ({
     secondaryNorm &&
     forwardedNorm === secondaryNorm
   );
+
+  if (loading) return <Loading />;
+  if (!result) return <Empty />;
 
   return (
     <div className="space-y-5 rise w-full max-w-full min-w-0" data-testid="triage-result">

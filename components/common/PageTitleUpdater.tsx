@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
+import { app } from "@/lib/firebase";
 
 export const PAGE_TITLES: Record<string, string> = {
   "/": "Home",
@@ -66,12 +67,39 @@ export function resolvePageTitle(pathname: string | null): string {
 
 export default function PageTitleUpdater() {
   const pathname = usePathname();
+  const analyticsRef = useRef<any>(null);
 
   useEffect(() => {
     const title = resolvePageTitle(pathname);
     if (title && typeof document !== "undefined") {
       document.title = title;
     }
+
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+
+    const trackPageView = async () => {
+      try {
+        const mod = await import("firebase/analytics");
+        if (cancelled) return;
+        if (!analyticsRef.current) {
+          const supported = await mod.isSupported().catch(() => false);
+          if (!supported || cancelled) return;
+          analyticsRef.current = mod.getAnalytics(app);
+        }
+        if (analyticsRef.current) {
+          mod.logEvent(analyticsRef.current, "page_view", {
+            page_path: pathname || "/",
+            page_title: title || "Home",
+          });
+        }
+      } catch (_) {}
+    };
+
+    trackPageView();
+    return () => {
+      cancelled = true;
+    };
   }, [pathname]);
 
   return null;

@@ -53,7 +53,7 @@ import {
 import { toast } from "sonner";
 import { logSystemActivity } from "@/lib/activityLogger";
 import { getBookingDb, getOldBookingDb, getFirestoreDb, getSecondaryBookingDb, setBookingFailoverActive } from "@/lib/firebase";
-import { commitAtomicAppointment, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
+import { commitAtomicAppointment, atomicRescheduleSlotLock, atomicReleaseSlotLock, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
 import { collection, onSnapshot, query, orderBy, limit, doc, setDoc, deleteDoc, getDoc, getDocs, runTransaction, where } from "firebase/firestore";
 import {
   isSlotInPast,
@@ -1597,6 +1597,29 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     try {
       const targetId = rescheduleModal.app.id || rescheduleModal.app.tokenNo || rescheduleModal.app.referenceNo;
       const docId = targetId.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const tokenNo = rescheduleModal.app.tokenNo || targetId;
+      const bDb = getBookingDb();
+      const oldDb = getOldBookingDb();
+      const tDb = getFirestoreDb();
+      const sDb = getSecondaryBookingDb();
+
+      const lockRes = await atomicRescheduleSlotLock({
+        dbs: [bDb, oldDb, tDb, sDb].filter(Boolean),
+        oldFacilityName: rescheduleModal.app.dispensaryName || rescheduleModal.app.facilityName || targetFac,
+        oldDate: rescheduleModal.app.date,
+        oldSlot: rescheduleModal.app.timeSlot,
+        newFacilityName: targetFac,
+        newDate: rescheduleModal.newDate,
+        newSlot: rescheduleModal.newSlot,
+        tokenNo,
+        docId,
+      });
+      if (!lockRes.ok) {
+        toast.error(lockRes.errorMessage || `Slot ${rescheduleModal.newSlot} was just claimed simultaneously.`);
+        setActionLoading(false);
+        return;
+      }
+
       const updates = {
         date: rescheduleModal.newDate,
         timeSlot: rescheduleModal.newSlot,
@@ -1606,15 +1629,16 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         updatedAt: Date.now(),
       };
 
-      try {
-        const bDb = getBookingDb();
-        if (bDb) await setDoc(doc(bDb, "dispensary_appointments", docId), updates, { merge: true });
-      } catch (e) {}
-
-      try {
-        const tDb = getFirestoreDb();
-        if (tDb) await setDoc(doc(tDb, "dispensary_appointments", docId), updates, { merge: true });
-      } catch (e) {}
+      const targetDbs = [bDb, oldDb, tDb, sDb].filter(
+        (d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx
+      );
+      await Promise.allSettled(
+        targetDbs.map((targetDb) =>
+          setDoc(doc(targetDb, "dispensary_appointments", docId), updates, { merge: true }).catch((e: any) => {
+            if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(targetDb);
+          })
+        )
+      );
 
       updateAppointmentInCache(targetId, updates);
       broadcastEvent("APPOINTMENTS_UPDATED", {
@@ -1660,15 +1684,28 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         updatedAt: Date.now(),
       };
 
-      try {
-        const bDb = getBookingDb();
-        if (bDb) await setDoc(doc(bDb, "dispensary_appointments", docId), cancelData, { merge: true });
-      } catch (e) {}
+      const bDb = getBookingDb();
+      const oldDb = getOldBookingDb();
+      const tDb = getFirestoreDb();
+      const sDb = getSecondaryBookingDb();
 
-      try {
-        const tDb = getFirestoreDb();
-        if (tDb) await setDoc(doc(tDb, "dispensary_appointments", docId), cancelData, { merge: true });
-      } catch (e) {}
+      const cancelTargets = [bDb, oldDb, tDb, sDb].filter(
+        (d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx
+      );
+      await Promise.allSettled(
+        cancelTargets.map((targetDb) =>
+          setDoc(doc(targetDb, "dispensary_appointments", docId), cancelData, { merge: true }).catch((e: any) => {
+            if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(targetDb);
+          })
+        )
+      );
+
+      await atomicReleaseSlotLock({
+        dbs: cancelTargets,
+        facilityName: cancelModal.app.dispensaryName || cancelModal.app.facilityName,
+        dateStr: cancelModal.app.date,
+        timeSlot: cancelModal.app.timeSlot,
+      }).catch(() => {});
 
       // Keep associated triage case intact as call_only in Firestore & views
       const caseRefToRevert = cancelModal.app.caseRef || cancelModal.app.case_ref;

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { getCases } from "@/lib/db";
-import { getFirestoreDb, getBookingDb } from "@/lib/firebase";
+import { getFirestoreDb, getBookingDb, getActiveBookingDb, getOldBookingDb } from "@/lib/firebase";
 import { collection, getDocs } from "firebase/firestore";
 import { extractClinicalAndStaffDetails } from "@/lib/googleSheetsSync";
 
@@ -44,7 +44,12 @@ export async function POST(request) {
 
     try {
       const body = await request.json();
-      if (body?.webhook_url) webhookUrl = body.webhook_url.trim();
+      if (body?.webhook_url) {
+        const candUrl = String(body.webhook_url).trim();
+        if (/^https:\/\/(script\.google\.com|script\.googleusercontent\.com)\//i.test(candUrl)) {
+          webhookUrl = candUrl;
+        }
+      }
     } catch (_) {}
 
     // 1. Gather all cases
@@ -53,7 +58,7 @@ export async function POST(request) {
     // 2. Gather all appointments
     let allAppointments = [];
     try {
-      const db = getFirestoreDb() || getBookingDb();
+      const db = getActiveBookingDb() || getBookingDb() || getOldBookingDb() || getFirestoreDb();
       if (db) {
         const snap = await getDocs(collection(db, "dispensary_appointments"));
         snap.forEach((d) => allAppointments.push({ id: d.id, ...d.data() }));

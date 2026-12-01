@@ -546,28 +546,32 @@ export default function AgentBookingPage() {
         timestamp: Date.now(),
       };
 
-      const initialSeats = existingDoc?.seats !== undefined ? Math.max(0, existingDoc.seats - 1) : 19;
-
-      const writeToDb = async (firestoreInstance: any) => {
+      const writeToDb = async (firestoreInstance: any, checkSeats: boolean) => {
         const targetRef = doc(firestoreInstance, "bookings", bookModalDate);
-        try {
-          await updateDoc(targetRef, {
-            seats: increment(-1),
-            bookedRecords: arrayUnion(newRecord),
-          });
-        } catch {
-          await setDoc(
-            targetRef,
-            {
-              seats: initialSeats,
+        await runTransaction(firestoreInstance, async (tx) => {
+          const snap = await tx.get(targetRef);
+          if (snap.exists()) {
+            const data = snap.data() || {};
+            const currentSeats = typeof data.seats === "number" ? data.seats : 20;
+            if (checkSeats && currentSeats <= 0) {
+              throw new Error("Sorry, no available seats left on this date.");
+            }
+            const prevRecords = Array.isArray(data.bookedRecords) ? data.bookedRecords : [];
+            tx.update(targetRef, {
+              seats: Math.max(0, currentSeats - 1),
+              bookedRecords: [...prevRecords, newRecord],
+            });
+          } else {
+            tx.set(targetRef, {
+              seats: 19,
               bookedRecords: [newRecord],
-            },
-            { merge: true }
-          );
-        }
+            });
+          }
+        }, { maxAttempts: 1 });
       };
 
-      await Promise.allSettled([writeToDb(bookingDb), writeToDb(db)]);
+      await writeToDb(bookingDb, true);
+      await writeToDb(db, false).catch(() => {});
 
       logUserActivity(user.email, {
         desc: `Booked verification appointment for ${ipName.trim()} on ${bookModalDate}`,
@@ -832,24 +836,26 @@ export default function AgentBookingPage() {
         rescheduledDate: rsSelectedDate,
       }));
 
-      // 2. Add to new date in BOTH databases
+      // 2. Add to new date in BOTH databases atomically (never wipe bookedRecords)
       const addNewRecord = async (firestoreInstance: any) => {
         const newRef = doc(firestoreInstance, "bookings", rsSelectedDate);
-        try {
-          await updateDoc(newRef, {
-            seats: increment(-1),
-            bookedRecords: arrayUnion(cleanNewRecord),
-          });
-        } catch {
-          await setDoc(
-            newRef,
-            {
+        await runTransaction(firestoreInstance, async (tx) => {
+          const snap = await tx.get(newRef);
+          if (snap.exists()) {
+            const data = snap.data() || {};
+            const curSeats = typeof data.seats === "number" ? data.seats : 20;
+            const prevRecords = Array.isArray(data.bookedRecords) ? data.bookedRecords : [];
+            tx.update(newRef, {
+              seats: Math.max(0, curSeats - 1),
+              bookedRecords: [...prevRecords, cleanNewRecord],
+            });
+          } else {
+            tx.set(newRef, {
               seats: 19,
               bookedRecords: [cleanNewRecord],
-            },
-            { merge: true }
-          );
-        }
+            });
+          }
+        }, { maxAttempts: 1 });
       };
 
       await Promise.allSettled([addNewRecord(bookingDb), addNewRecord(db)]);

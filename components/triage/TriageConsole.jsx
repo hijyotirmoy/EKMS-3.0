@@ -288,24 +288,24 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
       if (result) return;
       const cleanPhone = String(form.phone || "").replace(/\D/g, "");
       if (cleanPhone.length >= 10 && (form.caller_name || form.symptom_notes)) {
-        const draftPayload = JSON.stringify({
-          phone: form.phone,
-          caller_name: form.caller_name || "Caller",
-          age: form.age ? Number(form.age) : null,
-          sex: form.sex || null,
-          symptom_notes: form.symptom_notes || "Triage consultation intake",
-          duration: form.duration || null,
-          severity_reported: Number(form.severity_reported) || 5,
-          city: form.city || null,
-          district: form.district || null,
-          pincode: form.pincode || null,
-          latitude: form.latitude ? Number(form.latitude) : null,
-          longitude: form.longitude ? Number(form.longitude) : null,
-          ekms_ai_context: ekmsContext,
-        });
-        if (navigator.sendBeacon) {
-          navigator.sendBeacon("/api/caller/draft", new Blob([draftPayload], { type: "application/json" }));
-        }
+        try {
+          sessionStorage.setItem(
+            `ekms_caller_draft_${cleanPhone}`,
+            JSON.stringify({
+              phone: form.phone,
+              caller_name: form.caller_name || "Caller",
+              age: form.age ? Number(form.age) : null,
+              sex: form.sex || null,
+              symptom_notes: form.symptom_notes || "Triage consultation intake",
+              duration: form.duration || null,
+              severity_reported: Number(form.severity_reported) || 5,
+              city: form.city || null,
+              district: form.district || null,
+              pincode: form.pincode || null,
+              updatedAt: Date.now(),
+            })
+          );
+        } catch (_) {}
       }
     };
 

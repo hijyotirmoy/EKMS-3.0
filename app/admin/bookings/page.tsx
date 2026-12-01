@@ -387,8 +387,6 @@ export default function AdminBookingsPage() {
 
       if (activeBookingSet.has(key1) || activeBookingSet.has(key2) || activeBookingSet.has(key3)) {
         activeLogs.push(l);
-      } else if (l.id) {
-        deleteDoc(doc(bookingDb, "rescheduleLogs", l.id)).catch(() => {});
       }
     });
 
@@ -577,10 +575,10 @@ export default function AdminBookingsPage() {
         };
       }
 
-      agentMap[email].total += 1;
-      if (b.rescheduled) agentMap[email].rescheduled += 1;
-      if (b.visited) agentMap[email].visited += 1;
-      else agentMap[email].nonVisited += 1;
+      agentMap[key].total += 1;
+      if (b.rescheduled) agentMap[key].rescheduled += 1;
+      if (b.visited) agentMap[key].visited += 1;
+      else agentMap[key].nonVisited += 1;
     });
 
     const agentList = Object.values(agentMap).sort((a, b) => b.total - a.total);
@@ -993,7 +991,7 @@ export default function AdminBookingsPage() {
     );
     XLSX.utils.book_append_sheet(wb, wsLogs, "Reschedule Logs");
 
-    const todayStr = new Date().toISOString().split("T")[0];
+    const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
     XLSX.writeFile(wb, `ESIC_Booking_Report_${todayStr}.xlsx`);
   };
 
@@ -1265,24 +1263,26 @@ export default function AdminBookingsPage() {
         rescheduledDate: rsSelectedDate,
       }));
 
-      // 2. Add to new date in BOTH databases
+      // 2. Add to new date in BOTH databases atomically (never wipe bookedRecords)
       const addNewRecord = async (firestoreInstance: any) => {
         const newRef = doc(firestoreInstance, "bookings", rsSelectedDate);
-        try {
-          await updateDoc(newRef, {
-            seats: increment(-1),
-            bookedRecords: arrayUnion(cleanNewRecord),
-          });
-        } catch {
-          await setDoc(
-            newRef,
-            {
+        await runTransaction(firestoreInstance, async (tx) => {
+          const snap = await tx.get(newRef);
+          if (snap.exists()) {
+            const data = snap.data() || {};
+            const curSeats = typeof data.seats === "number" ? data.seats : 20;
+            const prevRecords = Array.isArray(data.bookedRecords) ? data.bookedRecords : [];
+            tx.update(newRef, {
+              seats: Math.max(0, curSeats - 1),
+              bookedRecords: [...prevRecords, cleanNewRecord],
+            });
+          } else {
+            tx.set(newRef, {
               seats: 19,
               bookedRecords: [cleanNewRecord],
-            },
-            { merge: true }
-          );
-        }
+            });
+          }
+        }, { maxAttempts: 1 });
       };
 
       await Promise.allSettled([addNewRecord(bookingDb), addNewRecord(db)]);

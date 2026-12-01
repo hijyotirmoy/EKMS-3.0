@@ -158,6 +158,8 @@ export default function QuizPage() {
   }, []);
 
   // 2. Anti-Cheating: Tab Switch Monitor
+  const handleFinishExamRef = useRef<(forced?: boolean) => void>(() => {});
+
   useEffect(() => {
     if (!activeQuiz || examFinished) return;
 
@@ -169,8 +171,8 @@ export default function QuizPage() {
             setTabWarningOpen(true);
             setWarningTimer(10);
           } else if (nextCount >= 2) {
-            // Second strike -> Auto-submit immediately
-            handleFinishExam(true);
+            // Second strike -> Auto-submit outside state updater using latest answers ref
+            setTimeout(() => handleFinishExamRef.current(true), 0);
           }
           return nextCount;
         });
@@ -205,7 +207,7 @@ export default function QuizPage() {
       setTimeRemaining((t) => {
         if (t <= 1) {
           if (timerRef.current) clearInterval(timerRef.current);
-          handleFinishExam(true);
+          setTimeout(() => handleFinishExamRef.current(true), 0);
           return 0;
         }
         return t - 1;
@@ -381,6 +383,7 @@ export default function QuizPage() {
       console.error("Failed to sync score to database:", e);
     }
   };
+  handleFinishExamRef.current = handleFinishExam;
 
   return (
     <div className="space-y-8">

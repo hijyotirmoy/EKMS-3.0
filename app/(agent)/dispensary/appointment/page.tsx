@@ -13,7 +13,8 @@ import {
   orderBy,
   limit,
 } from "firebase/firestore";
-import { db, bookingDb } from "@/lib/firebase";
+import { db, bookingDb, getBookingDb, getOldBookingDb } from "@/lib/firebase";
+import { atomicReleaseSlotLock } from "@/lib/atomicBooking";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
 import { Facility } from "@/lib/types";
@@ -263,8 +264,9 @@ export default function AppointmentPage() {
   useEffect(() => {
     let isMounted = true;
 
+    const activeDb = getBookingDb() || bookingDb;
     const q = query(
-      collection(bookingDb, "dispensary_appointments"),
+      collection(activeDb, "dispensary_appointments"),
       orderBy("createdAt", "desc"),
       limit(250)
     );
@@ -499,11 +501,25 @@ export default function AppointmentPage() {
     const finalReason = reason.trim() || "Cancelled by staff/beneficiary request";
 
     try {
-      await setDoc(
-        doc(bookingDb, "dispensary_appointments", cancelModalApp.id),
-        { status: "cancelled", cancellationReason: finalReason },
-        { merge: true }
+      const cancelPayload = {
+        status: "cancelled",
+        cancellationReason: finalReason,
+        cancelledAt: new Date().toISOString(),
+        updatedAt: Date.now(),
+      };
+      const oldDb = getOldBookingDb();
+      const targets = [getBookingDb(), bookingDb, oldDb, db].filter((d, i, arr) => d && arr.indexOf(d) === i);
+      await Promise.allSettled(
+        targets.map((targetDb) =>
+          setDoc(doc(targetDb, "dispensary_appointments", cancelModalApp.id), cancelPayload, { merge: true }).catch(() => {})
+        )
       );
+      await atomicReleaseSlotLock({
+        dbs: targets,
+        facilityName: cancelModalApp.dispensaryName || (cancelModalApp as any).facilityName,
+        dateStr: cancelModalApp.date,
+        timeSlot: cancelModalApp.timeSlot,
+      }).catch(() => {});
       // Automatically sync cancellation to Google Sheets
       syncAppointmentUpdateToSheet(
         cancelModalApp,
@@ -539,6 +555,7 @@ export default function AppointmentPage() {
       if (typeof window !== "undefined" && typeof (window as any).BroadcastChannel !== "undefined") {
         const channel = new BroadcastChannel("ekms_triage_sync_v1");
         channel.postMessage({ type: "APPOINTMENT_DELETED", payload: delPayload });
+        channel.close();
       }
     } catch (_) {}
 
@@ -558,12 +575,12 @@ export default function AppointmentPage() {
     const identifiers = [app.tokenNo, app.referenceNo, app.id].filter(Boolean) as string[];
     for (const ident of identifiers) {
       promises.push(
-        getDocs(query(collection(bookingDb, "dispensary_appointments"), where("tokenNo", "==", ident)))
+        getDocs(query(collection(db, "dispensary_appointments"), where("tokenNo", "==", ident), limit(20)))
           .then((snap) => Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {}))))
           .catch(() => {})
       );
       promises.push(
-        getDocs(query(collection(bookingDb, "dispensary_appointments"), where("referenceNo", "==", ident)))
+        getDocs(query(collection(db, "dispensary_appointments"), where("referenceNo", "==", ident), limit(20)))
           .then((snap) => Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {}))))
           .catch(() => {})
       );

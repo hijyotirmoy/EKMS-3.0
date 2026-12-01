@@ -12,7 +12,7 @@ import {
   where,
   getDocs,
 } from "firebase/firestore";
-import { bookingDb } from "@/lib/firebase";
+import { bookingDb, getBookingDb, getOldBookingDb, db } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
 import {
@@ -141,10 +141,11 @@ export default function DoctorDeskPage() {
   const staffDispensary = (userProfile as any)?.dispensaryName || "";
   const isDispensaryStaff = Boolean(staffDispensary);
 
-  // Live query from bookingDb
+  // Live query from active bookingDb
   useEffect(() => {
+    const activeDb = getBookingDb() || bookingDb;
     const q = query(
-      collection(bookingDb, "dispensary_appointments"),
+      collection(activeDb, "dispensary_appointments"),
       orderBy("createdAt", "desc"),
       limit(150)
     );
@@ -357,30 +358,39 @@ export default function DoctorDeskPage() {
         updatedAt: now,
       };
 
-      const docRef = doc(bookingDb, "dispensary_appointments", activePatient.id);
+      const activeDb = getBookingDb() || bookingDb;
+      const docRef = doc(activeDb, "dispensary_appointments", activePatient.id);
       await updateDoc(docRef, updatePayload);
 
-      // Synchronize across matching tokens in bookingDb for the same patient only
+      // Synchronize across matching tokens & backup DBs for the same patient only
       const tIdentifier = activePatient.tokenNo || activePatient.referenceNo;
       if (tIdentifier) {
         try {
-          const qB = query(collection(bookingDb, "dispensary_appointments"), where("tokenNo", "==", tIdentifier));
+          const qB = query(collection(activeDb, "dispensary_appointments"), where("tokenNo", "==", tIdentifier));
           const snapB = await getDocs(qB);
-          snapB.forEach(async (d) => {
-            if (d.id !== activePatient.id) {
-              const dData = d.data();
-              const isSamePatient = (
-                (dData.phone && dData.phone === (activePatient.phone || (activePatient as any).patientPhone)) ||
-                (dData.ipNumber && dData.ipNumber === (activePatient.ipNumber || (activePatient as any).ipNo)) ||
-                (dData.patientName && dData.patientName.toLowerCase().trim() === (activePatient.patientName || activePatient.ipName || "").toLowerCase().trim())
-              );
-              if (isSamePatient) {
-                await updateDoc(d.ref, updatePayload).catch(() => {});
+          await Promise.all(
+            snapB.docs.map(async (d) => {
+              if (d.id !== activePatient.id) {
+                const dData = d.data();
+                const isSamePatient = (
+                  (dData.phone && dData.phone === (activePatient.phone || (activePatient as any).patientPhone)) ||
+                  (dData.ipNumber && dData.ipNumber === (activePatient.ipNumber || (activePatient as any).ipNo)) ||
+                  (dData.patientName && dData.patientName.toLowerCase().trim() === (activePatient.patientName || activePatient.ipName || "").toLowerCase().trim())
+                );
+                if (isSamePatient) {
+                  await updateDoc(d.ref, updatePayload).catch(() => {});
+                }
               }
-            }
-          });
+            })
+          );
         } catch (e) {}
       }
+      const oldDb = getOldBookingDb();
+      await Promise.allSettled(
+        [oldDb, db]
+          .filter((d) => d && d !== activeDb)
+          .map((targetDb) => updateDoc(doc(targetDb, "dispensary_appointments", activePatient.id), updatePayload).catch(() => {}))
+      );
 
       // Replicate to Triage API so Triage agents immediately receive consultation type & notes
       syncConsultationToTriageApi({

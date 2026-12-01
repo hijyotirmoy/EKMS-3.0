@@ -19,8 +19,10 @@ import {
   UserCheck,
 } from "lucide-react";
 import { doc, setDoc } from "firebase/firestore";
-import { bookingDb, oldBookingDb, db, casesSettingsDb } from "@/lib/firebase";
+import { bookingDb, oldBookingDb, db, casesSettingsDb, getActiveBookingDb } from "@/lib/firebase";
 import { getEffectiveAppointmentStage } from "@/lib/appointmentTypes";
+import { getTodayDateString, ALL_OPD_TIME_SLOTS } from "@/lib/slotTiming";
+import { isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError } from "@/lib/atomicBooking";
 
 interface BulkUploadModalProps {
   isOpen: boolean;
@@ -449,7 +451,9 @@ export function BulkUploadModal({
     const errors: string[] = [];
 
     // Fetch latest sequence number in case tokens are generated
-    let currentSeq = 170;
+    let currentSeq = 38201;
+    let highestAssignedSeq = 0;
+    let lastAssignedTokenStr = "";
     try {
       const seqRes = await fetch("/api/appointments/next-token");
       if (seqRes.ok) {
@@ -476,9 +480,17 @@ export function BulkUploadModal({
           finalToken = `ESI-${String(currentSeq).padStart(6, "0")}-DISP`;
           currentSeq++;
         }
+        const tokMatch = finalToken.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
+        if (tokMatch) {
+          const n = parseInt(tokMatch[1], 10);
+          if (n > highestAssignedSeq && n < 200000) {
+            highestAssignedSeq = n;
+            lastAssignedTokenStr = finalToken;
+          }
+        }
 
         const docId = finalToken.replace(/[^a-zA-Z0-9_-]/g, "_");
-        const appDate = row.date || new Date().toISOString().slice(0, 10);
+        const appDate = row.date || getTodayDateString();
         const bookedAtMs = parseExcelTimestamp(row.bookedAt, appDate) || Date.now();
         const receptionAtMs = parseExcelTimestamp(row.rawReceptionTime, appDate);
         const doctorAtMs = parseExcelTimestamp(row.rawDoctorTime, appDate);
@@ -528,7 +540,7 @@ export function BulkUploadModal({
           dispensaryName: row.dispensary,
           district: row.district || "Kamrup Rural",
           date: appDate,
-          timeSlot: row.timeSlot || "10:00 AM - 10:05 AM",
+          timeSlot: row.timeSlot || ALL_OPD_TIME_SLOTS[0],
           chiefComplaint: row.chiefComplaint,
           purpose: row.chiefComplaint,
           status: finalStatus,
@@ -570,21 +582,18 @@ export function BulkUploadModal({
           payload.completedAt = payload.dispensedAt;
         }
 
-        // Write directly to triage-booking DB, casesSettingsDb, and safety backup ekmsbooking DB
-        await setDoc(doc(bookingDb, "dispensary_appointments", docId), payload, { merge: true });
-        if (casesSettingsDb) {
-          try {
-            await setDoc(doc(casesSettingsDb, "dispensary_appointments", docId), payload, { merge: true });
-          } catch (_) {}
-        }
-        if (oldBookingDb) {
-          try {
-            await setDoc(doc(oldBookingDb, "dispensary_appointments", docId), payload, { merge: true });
-          } catch (_) {}
-        }
-        try {
-          await setDoc(doc(db, "dispensary_appointments", docId), payload, { merge: true });
-        } catch (_) {}
+        // Write directly to active booking DB, primary booking DB, backup DB, and main DB
+        const activeDb = getActiveBookingDb() || bookingDb;
+        const targets = [activeDb, bookingDb, casesSettingsDb, oldBookingDb, db].filter(
+          (d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx
+        );
+        await Promise.allSettled(
+          targets.map((targetDb) =>
+            setDoc(doc(targetDb, "dispensary_appointments", docId), payload, { merge: true }).catch((err) => {
+              if (isQuotaOrRateLimitError(err)) markDbQuotaExhausted(targetDb);
+            })
+          )
+        );
 
         // Log and sync to Google Sheets
         fetch("/api/google-sheets/record", {
@@ -614,12 +623,29 @@ export function BulkUploadModal({
       }
     }
 
+    // Advance counters/bookingSequence so future live bookings never collide with bulk-uploaded tokens
+    if (highestAssignedSeq > 0 && lastAssignedTokenStr) {
+      const counterTargets = [getActiveBookingDb(), bookingDb, oldBookingDb].filter(
+        (d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx
+      );
+      await Promise.allSettled(
+        counterTargets.map((targetDb) =>
+          setDoc(
+            doc(targetDb, "counters", "bookingSequence"),
+            { lastSeq: highestAssignedSeq, lastAssignedToken: lastAssignedTokenStr, updatedAt: Date.now() },
+            { merge: true }
+          ).catch(() => {})
+        )
+      );
+    }
+
     // Broadcast update across browser tabs
     try {
       localStorage.setItem("ekms_bulk_uploaded_timestamp", String(Date.now()));
       if (typeof window !== "undefined" && typeof (window as any).BroadcastChannel !== "undefined") {
         const channel = new BroadcastChannel("ekms_triage_sync_v1");
         channel.postMessage({ type: "APPOINTMENTS_SYNCED", timestamp: Date.now() });
+        channel.close();
       }
     } catch (_) {}
 

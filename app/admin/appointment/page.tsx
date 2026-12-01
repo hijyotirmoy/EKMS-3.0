@@ -21,14 +21,17 @@ import {
   setBookingFailoverActive,
   getIsBookingFailoverActive,
   getBookingDb,
+  getOldBookingDb,
   getFirestoreDb,
 } from "@/lib/firebase";
+import { atomicReleaseSlotLock, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError } from "@/lib/atomicBooking";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
 import { Facility, UserProfile } from "@/lib/types";
 import { getOrFetchCollection } from "@/lib/cache";
 import { logUserActivity } from "@/lib/activityLogger";
 import { getCachedAppointments, setCachedAppointments } from "@/lib/clientCache";
+import { getTodayDateString } from "@/lib/slotTiming";
 import { getCallerIdForPhone } from "@/lib/callerId";
 import {
   CalendarClock,
@@ -549,7 +552,7 @@ export default function AdminManageAppointmentPage() {
   // Filtered Appointments
   const filteredAppointments = useMemo(() => {
     const q = searchTerm.toLowerCase().trim();
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getTodayDateString();
     const tomorrowStr = getTomorrowDateString();
 
     return appointments.filter((app) => {
@@ -681,7 +684,7 @@ export default function AdminManageAppointmentPage() {
 
   // Metrics: Derived using actual lifecycle stage, dynamically filtered by selected date and scope
   const metrics = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getTodayDateString();
     const tomorrowStr = getTomorrowDateString();
 
     const scopedForMetrics = appointments.filter((app) => {
@@ -807,18 +810,29 @@ export default function AdminManageAppointmentPage() {
     const finalReason = reason.trim() || "Cancelled by staff/beneficiary request";
 
     try {
-      await Promise.allSettled([
-        setDoc(
-          doc(bookingDb, "dispensary_appointments", cancelModalApp.id),
-          { status: "cancelled", cancellationReason: finalReason },
-          { merge: true }
-        ),
-        setDoc(
-          doc(casesSettingsDb, "dispensary_appointments", cancelModalApp.id),
-          { status: "cancelled", cancellationReason: finalReason },
-          { merge: true }
-        ),
-      ]);
+      const oldDb = getOldBookingDb();
+      const targets = [getBookingDb(), bookingDb, oldDb, casesSettingsDb, db].filter(
+        (d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx
+      );
+      const cancelPayload = {
+        status: "cancelled",
+        cancellationReason: finalReason,
+        cancelledAt: new Date().toISOString(),
+        updatedAt: Date.now(),
+      };
+      await Promise.allSettled(
+        targets.map((targetDb) =>
+          setDoc(doc(targetDb, "dispensary_appointments", cancelModalApp.id), cancelPayload, { merge: true }).catch((e: any) => {
+            if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(targetDb);
+          })
+        )
+      );
+      await atomicReleaseSlotLock({
+        dbs: targets,
+        facilityName: cancelModalApp.dispensaryName || (cancelModalApp as any).facilityName,
+        dateStr: cancelModalApp.date,
+        timeSlot: cancelModalApp.timeSlot,
+      }).catch(() => {});
       recordAppointmentBookingToSheet(
         {
           ...cancelModalApp,
@@ -1078,7 +1092,7 @@ export default function AdminManageAppointmentPage() {
 
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, "Appointments");
-      const dStr = new Date().toISOString().slice(0, 10);
+      const dStr = getTodayDateString();
       XLSX.writeFile(workbook, `EKMS_Dispensary_Appointments_${dStr}.xlsx`);
       toast.success(`Extracted ${rows.length} appointment records with updated Caller IDs!`);
     } catch (err: any) {

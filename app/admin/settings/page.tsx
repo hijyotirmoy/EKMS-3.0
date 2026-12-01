@@ -98,8 +98,64 @@ export default function AdminSettingsPage() {
   const { userProfile, isMasterAdmin } = useAuth();
   const { toast, showConfirm } = usePopup();
   const [activeTab, setActiveTab] = useState<
-    "facility" | "privacy" | "access" | "logs" | "deleted" | "session" | "maintenance"
+    "facility" | "privacy" | "access" | "logs" | "deleted" | "session" | "maintenance" | "remote_refresh"
   >("facility");
+
+  const [refreshReason, setRefreshReason] = useState("");
+  const [pushingRefresh, setPushingRefresh] = useState(false);
+  const [lastRemoteRefresh, setLastRemoteRefresh] = useState<{
+    refreshId?: string;
+    triggeredAt?: number;
+    triggeredBy?: string;
+    reason?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!bookingDb) return;
+    const unsub = onSnapshot(
+      doc(bookingDb, "system_sync", "remote_refresh"),
+      (snap) => {
+        if (snap.exists()) {
+          setLastRemoteRefresh(snap.data() as any);
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, []);
+
+  const handlePushRemoteRefresh = async () => {
+    const confirmed = await showConfirm({
+      title: "Hard Refresh All Open Systems?",
+      message:
+        "This will immediately clear browser cache and hard-reload every currently open EKMS window/tab across all agent and dispensary desktops (without logging users out).",
+      confirmText: "Push Hard Refresh Now",
+      cancelText: "Cancel",
+    });
+    if (!confirmed) return;
+
+    setPushingRefresh(true);
+    try {
+      const refreshId = String(Date.now());
+      const payload = {
+        refreshId,
+        triggeredAt: Date.now(),
+        triggeredBy: userProfile?.displayName || userProfile?.email || "Administrator",
+        reason: refreshReason.trim() || "Latest EKMS system updates applied. Refreshing workspace...",
+      };
+      try {
+        localStorage.setItem("ekms_last_remote_refresh_id", refreshId);
+      } catch (_) {}
+      await setDoc(doc(bookingDb, "system_sync", "remote_refresh"), payload, { merge: true });
+      await setDoc(doc(db, "system", "remote_refresh"), payload, { merge: true }).catch(() => {});
+      setRefreshReason("");
+      toast.success("Hard refresh signal pushed to all open EKMS windows!");
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to push remote refresh signal.");
+    } finally {
+      setPushingRefresh(false);
+    }
+  };
 
   // Facility Availability State (Matches Triage & Screenshot 1 - Ultra Low Reads/Writes)
   const [facilities, setFacilities] = useState<any[]>(() => getCachedFacilities() || []);
@@ -1343,6 +1399,18 @@ export default function AdminSettingsPage() {
             <Wrench className="w-4 h-4 shrink-0" />
             <span>Global Maintenance Mode</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab("remote_refresh")}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-bold transition-all text-left cursor-pointer ${
+              activeTab === "remote_refresh"
+                ? "bg-blue-600 text-white shadow-xs"
+                : "text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <RefreshCw className="w-4 h-4 shrink-0" />
+            <span>Remote Hard Refresh</span>
+          </button>
         </div>
 
         {/* Settings Panel Content Area (Larger & Expansive width) */}
@@ -2571,6 +2639,60 @@ export default function AdminSettingsPage() {
                   >
                     <Save className="w-4 h-4" />
                     <span>{savingMaintenance ? "Applying Rules..." : "Apply Maintenance Rules"}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ----------------------------------------------------
+              TAB: REMOTE HARD REFRESH
+              ---------------------------------------------------- */}
+          {activeTab === "remote_refresh" && (
+            <div className="space-y-6">
+              <div className="border-b border-slate-100 pb-4">
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <RefreshCw className="w-5 h-5 text-blue-600" />
+                  <span>Remote Hard Refresh (All Open Desktops)</span>
+                </h3>
+              </div>
+
+              {lastRemoteRefresh?.triggeredAt && (
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Last Remote Refresh Pushed</div>
+                    <div className="text-xs font-semibold text-slate-800 mt-0.5">{lastRemoteRefresh.reason || "System update"}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">By {lastRemoteRefresh.triggeredBy || "Admin"}</div>
+                  </div>
+                  <span className="text-xs font-mono font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-1 rounded-xl shrink-0">
+                    {new Date(lastRemoteRefresh.triggeredAt).toLocaleString("en-IN")}
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Update Notice Shown During Refresh (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={refreshReason}
+                    onChange={(e) => setRefreshReason(e.target.value)}
+                    placeholder="e.g. Latest booking and pharmacy fixes deployed..."
+                    className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handlePushRemoteRefresh}
+                    disabled={pushingRefresh}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${pushingRefresh ? "animate-spin" : ""}`} />
+                    <span>{pushingRefresh ? "Pushing Refresh..." : "Push Hard Refresh to All Open Systems"}</span>
                   </button>
                 </div>
               </div>

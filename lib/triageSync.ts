@@ -83,25 +83,24 @@ export async function syncConsultationToTriageApi(
       updatedAt: Date.now(),
     };
 
-    // 1. Post to Triage consultation endpoint
-    fetch(`${baseUrl}/api/appointments/consultation`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }).catch(() => {});
+    const targetKey = encodeURIComponent(String(params.tokenNo || params.referenceNo || params.id || "").trim());
+    if (targetKey) {
+      fetch(`${baseUrl}/api/v1/appointments/${targetKey}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-consumer": "triage",
+        },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }
 
-    // 2. Also post to Triage generic appointment update endpoint for comprehensive sync
-    fetch(`${baseUrl}/api/appointments/update`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }).catch(() => {});
-
-    // 3. Post to BroadcastChannel for instant cross-tab sync with Triage in the browser
+    // Post to BroadcastChannel for instant cross-tab sync with Triage in the browser
     if (typeof window !== "undefined" && typeof (window as any).BroadcastChannel !== "undefined") {
       try {
         const channel = new BroadcastChannel("ekms_triage_sync_v1");
         channel.postMessage({ type: "APPOINTMENT_CONSULTED", payload });
+        channel.close();
       } catch (_) {}
     }
 

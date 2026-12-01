@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import { doc, getDoc } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { db, logsDb } from "@/lib/firebase";
 import { DailyActivityLog } from "@/lib/types";
 import {
   ArrowLeft,
@@ -52,7 +52,7 @@ export default function IndividualAgentReportPage() {
         const cleanEmail = email.toLowerCase().trim();
         const [userSnap, actSnap, doubtsSnap, reportsSnap] = await Promise.all([
           getDoc(doc(db, "users", cleanEmail)),
-          getDoc(doc(db, "daily_activity", `${cleanEmail}_${date}`)),
+          getDoc(doc(logsDb || db, "daily_activity", `${cleanEmail}_${date}`)),
           getCountFromServer(query(collection(db, "doubts"), where("authorEmail", "==", cleanEmail))),
           getCountFromServer(query(collection(db, "reports"), where("reporterEmail", "==", cleanEmail))),
         ]);
