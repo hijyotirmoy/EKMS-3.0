@@ -643,10 +643,11 @@ function reconcileWithLiveSnapshot(currentList: any[] = [], liveList: any[] = []
 
       map.set(key, merged);
     } else {
-      // If live list is active and item falls within live query window, it was deleted in Firestore: do not resurrect!
-      const isWithinLiveTimeframe = liveList.length > 0 && (
-        liveList.length < 250 || (prev.createdAt && Number(prev.createdAt) >= oldestLiveTime)
-      );
+      // If live list is a full primary snapshot and item is missing, do not resurrect deleted items
+      const isWithinLiveTimeframe =
+        source === "bookingDb" &&
+        liveList.length >= 200 &&
+        Boolean(prev.createdAt && Number(prev.createdAt) >= oldestLiveTime);
 
       if (
         !isWithinLiveTimeframe &&
@@ -978,7 +979,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
       const bDb = getBookingDb();
       if (bDb) {
         const snap = await getDocs(
-          query(collection(bDb, "dispensary_appointments"), orderBy("createdAt", "desc"), limit(250))
+          query(collection(bDb, "dispensary_appointments"), orderBy("createdAt", "desc"))
         );
         const list: any[] = [];
         snap.forEach((d) => {
@@ -1061,10 +1062,22 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
 
     const handleUpdatedPayload = (app: any) => {
       if (!app) return;
+      const appId = String(app.id || app.tokenNo || app.referenceNo || "").trim();
+      const appTok = String(app.tokenNo || "").trim();
       setAppointments((prev) => {
-        const reconciled = reconcileWithLiveSnapshot(prev, [app], "sync");
-        setCachedAppointments(reconciled);
-        return reconciled;
+        let found = false;
+        const next = prev.map((existing) => {
+          const exId = String(existing.id || existing.tokenNo || existing.referenceNo || "").trim();
+          const exTok = String(existing.tokenNo || "").trim();
+          if ((appId && exId === appId) || (appTok && exTok === appTok)) {
+            found = true;
+            return { ...existing, ...app };
+          }
+          return existing;
+        });
+        const finalNext = found ? next : [app, ...next];
+        setCachedAppointments(finalNext);
+        return finalNext;
       });
     };
 
@@ -1185,7 +1198,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
           }
         });
 
-        const q = query(collection(bDb, "dispensary_appointments"), orderBy("createdAt", "desc"), limit(250));
+        const q = query(collection(bDb, "dispensary_appointments"), orderBy("createdAt", "desc"));
         unsubBooking = onSnapshot(
           q,
           (snap) => {
@@ -1424,21 +1437,17 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         updatedAt: now,
       };
 
-      // 1. Write to bookingDb Firestore
-      try {
-        const bDb = getBookingDb();
-        if (bDb) await setDoc(doc(bDb, "dispensary_appointments", docId), updates, { merge: true });
-      } catch (dbErr) {
-        console.warn("Follow-up save to bDb notice:", dbErr);
-      }
-
-      // 2. Write to triageDb Firestore
-      try {
-        const tDb = getFirestoreDb();
-        if (tDb) await setDoc(doc(tDb, "dispensary_appointments", docId), updates, { merge: true });
-      } catch (dbErr) {
-        console.warn("Follow-up save to tDb notice:", dbErr);
-      }
+      // 1. Write to bookingDb, backup oldBookingDb, and triageDb Firestore
+      const followUpTargets = [getBookingDb(), getOldBookingDb(), getFirestoreDb()].filter(
+        (d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx
+      );
+      await Promise.allSettled(
+        followUpTargets.map((targetDb) =>
+          setDoc(doc(targetDb, "dispensary_appointments", docId), updates, { merge: true }).catch((dbErr: any) => {
+            if (isQuotaOrRateLimitError(dbErr)) markDbQuotaExhausted(targetDb);
+          })
+        )
+      );
 
       // 3. Update in client cache
       updateAppointmentInCache(targetId, updates);
@@ -1459,6 +1468,15 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
 
       // Synchronize follow-up status & notes to Google Sheet
       recordAppointmentBookingToSheet({ ...followUpModal.app, ...updates }, currentAgent).catch(() => {});
+
+      try {
+        const tok = followUpModal.app.tokenNo || targetId;
+        logUserActivity(currentAgent?.email || "system@ekms.in", {
+          desc: `Appointment Follow-Up ${actionType === "close" ? "Closed" : "Updated"}: ${followUpModal.app.patientName || followUpModal.app.ipName || "Patient"} (Token No: ${tok}) — "${followUpModal.message.trim()}"`,
+          type: "appointment",
+          extraData: { tokenNo: tok, action: "follow_up" },
+        });
+      } catch (_) {}
 
       toast.success(
         actionType === "close"
@@ -1495,21 +1513,17 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         updatedAt: now,
       };
 
-      // 1. Write to bookingDb Firestore
-      try {
-        const bDb = getBookingDb();
-        if (bDb) await setDoc(doc(bDb, "dispensary_appointments", docId), updates, { merge: true });
-      } catch (dbErr) {
-        console.warn("Follow-up reset bDb notice:", dbErr);
-      }
-
-      // 2. Write to triageDb Firestore
-      try {
-        const tDb = getFirestoreDb();
-        if (tDb) await setDoc(doc(tDb, "dispensary_appointments", docId), updates, { merge: true });
-      } catch (dbErr) {
-        console.warn("Follow-up reset tDb notice:", dbErr);
-      }
+      // 1. Write to bookingDb, backup oldBookingDb, and triageDb Firestore
+      const resetTargets = [getBookingDb(), getOldBookingDb(), getFirestoreDb()].filter(
+        (d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx
+      );
+      await Promise.allSettled(
+        resetTargets.map((targetDb) =>
+          setDoc(doc(targetDb, "dispensary_appointments", docId), updates, { merge: true }).catch((dbErr: any) => {
+            if (isQuotaOrRateLimitError(dbErr)) markDbQuotaExhausted(targetDb);
+          })
+        )
+      );
 
       // 3. Update in client cache
       updateAppointmentInCache(targetId, updates);
@@ -1530,6 +1544,15 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
 
       // Synchronize reset follow-up status to Google Sheet
       recordAppointmentBookingToSheet({ ...followUpModal.app, ...updates }, currentAgent).catch(() => {});
+
+      try {
+        const tok = followUpModal.app.tokenNo || targetId;
+        logUserActivity(currentAgent?.email || "system@ekms.in", {
+          desc: `Appointment Follow-Up Reset: ${followUpModal.app.patientName || followUpModal.app.ipName || "Patient"} (Token No: ${tok})`,
+          type: "appointment",
+          extraData: { tokenNo: tok, action: "follow_up_reset" },
+        });
+      } catch (_) {}
 
       toast.success(`Follow-up reset to initial state for #${followUpModal.app.tokenNo || targetId}.`);
       setFollowUpModal({ open: false, app: null, message: "" });
@@ -1864,9 +1887,11 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         `Successfully deleted ${itemsToDelete.length} appointment(s) permanently from all databases.`
       );
       try {
-        logUserActivity(currentAgent?.email, {
-          desc: `Deleted ${itemsToDelete.length} appointment(s) (moved to 7-day vault)`,
-          type: "delete",
+        const tokList = itemsToDelete.map((x: any) => x.tokenNo || x.id).filter(Boolean);
+        logUserActivity(currentAgent?.email || "system@ekms.in", {
+          desc: `Deleted ${itemsToDelete.length} appointment(s) (Token No: ${tokList.slice(0, 3).join(", ")}${tokList.length > 3 ? "..." : ""})`,
+          type: "appointment",
+          extraData: { tokenNo: tokList[0] || "", action: "delete" },
         });
       } catch (_) {}
       setSelectedIds(new Set());
@@ -1985,9 +2010,11 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         `Appointment #${app.tokenNo || targetId} permanently deleted from all databases.`
       );
       try {
-        logUserActivity(currentAgent?.email, {
-          desc: `Deleted appointment #${app.tokenNo || targetId} (${app.patientName || app.ipName || "Patient"})`,
-          type: "delete",
+        const tok = app.tokenNo || targetId;
+        logUserActivity(currentAgent?.email || "system@ekms.in", {
+          desc: `Deleted appointment (Token No: ${tok}) for ${app.patientName || app.ipName || "Patient"}`,
+          type: "appointment",
+          extraData: { tokenNo: tok, action: "delete" },
         });
       } catch (_) {}
       setSingleDeleteModal({ open: false, app: null });

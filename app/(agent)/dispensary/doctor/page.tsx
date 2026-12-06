@@ -146,8 +146,7 @@ export default function DoctorDeskPage() {
     const activeDb = getBookingDb() || bookingDb;
     const q = query(
       collection(activeDb, "dispensary_appointments"),
-      orderBy("createdAt", "desc"),
-      limit(150)
+      orderBy("createdAt", "desc")
     );
 
     const unsub = onSnapshot(
@@ -422,8 +421,9 @@ export default function DoctorDeskPage() {
       }).catch((e) => console.warn("Pharmacist notification dispatch warning:", e));
 
       logUserActivity(user?.email, {
-        desc: `Doctor Consultation Completed: ${activePatient.ipName} (Token ${activePatient.tokenNo}), Consultation Type: ${consultationType}, sent to Pharmacy queue`,
-        type: "edit",
+        desc: `Doctor Consultation Completed: ${activePatient.ipName} (Token No: ${activePatient.tokenNo}), Consultation Type: ${consultationType}, sent to Pharmacy queue`,
+        type: "appointment",
+        extraData: { tokenNo: activePatient.tokenNo, action: "doctor_status" },
       });
 
       toast.success(`Consultation recorded and forwarded to Pharmacy.`);

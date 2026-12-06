@@ -115,8 +115,7 @@ export default function PharmacyDeskPage() {
     const activeDb = getBookingDb() || bookingDb;
     const q = query(
       collection(activeDb, "dispensary_appointments"),
-      orderBy("createdAt", "desc"),
-      limit(150)
+      orderBy("createdAt", "desc")
     );
 
     const unsub = onSnapshot(
@@ -325,8 +324,9 @@ export default function PharmacyDeskPage() {
       const tNo = activePatient.tokenNo || activePatient.token || "N/A";
 
       logUserActivity(user?.email, {
-        desc: `Pharmacy Dispensed Medicines: ${pName} (Token ${tNo}), visit completed`,
-        type: "edit",
+        desc: `Pharmacy Dispensed Medicines: ${pName} (Token No: ${tNo}), visit completed`,
+        type: "appointment",
+        extraData: { tokenNo: tNo, action: "pharmacy_status" },
       });
 
       toast.success(`Visit completed for token ${tNo}. Marked as dispensed successfully.`);

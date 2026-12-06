@@ -216,6 +216,7 @@ export default function AdminSettingsPage() {
   const [loadingSystemLogs, setLoadingSystemLogs] = useState(false);
   const [systemLogsSearch, setSystemLogsSearch] = useState("");
   const [systemLogsTypeFilter, setSystemLogsTypeFilter] = useState<string>("all");
+  const [appointmentSubFilter, setAppointmentSubFilter] = useState<string>("all");
   const [selectedLogIds, setSelectedLogIds] = useState<Set<string>>(new Set());
   const [isDeletingLogs, setIsDeletingLogs] = useState(false);
 
@@ -493,11 +494,73 @@ export default function AdminSettingsPage() {
     setLogsCurrentPage(1);
   }, [systemLogsSearch, systemLogsTypeFilter]);
 
+  // Helper to classify appointment sub-actions (booking, follow_up, status, delete)
+  const getAppointmentSubAction = (l: SystemLogDoc): "booking" | "follow_up" | "status" | "delete" => {
+    const act = String(l.extraData?.action || "").toLowerCase();
+    if (act === "follow_up" || act === "follow_up_reset") return "follow_up";
+    if (act === "delete" || act === "cancel") return "delete";
+    if (act === "reception_status" || act === "doctor_status" || act === "pharmacy_status") return "status";
+    if (act === "booking") return "booking";
+    const d = (l.desc || "").toLowerCase();
+    if (d.includes("follow-up") || d.includes("follow up")) return "follow_up";
+    if (d.includes("deleted") || d.includes("cancelled")) return "delete";
+    if (
+      d.includes("reception check-in") ||
+      d.includes("doctor consultation") ||
+      d.includes("pharmacy dispensed") ||
+      d.includes("marked as visited") ||
+      d.includes("unmarked visited")
+    ) {
+      return "status";
+    }
+    return "booking";
+  };
+
   // Filtered System Logs
   const filteredSystemLogs = useMemo(() => {
     let list = systemLogs;
     if (systemLogsTypeFilter !== "all") {
-      list = list.filter((l) => l.type === systemLogsTypeFilter);
+      if (systemLogsTypeFilter === "appointment") {
+        list = list.filter((l) => {
+          const isAppt =
+            l.type === "appointment" ||
+            l.type === "booking" ||
+            Boolean(l.extraData?.tokenNo) ||
+            (() => {
+              const d = (l.desc || "").toLowerCase();
+              return (
+                d.includes("appointment") ||
+                d.includes("token ") ||
+                d.includes("token no") ||
+                d.includes("booking id-") ||
+                d.includes("reception check-in") ||
+                d.includes("doctor consultation") ||
+                d.includes("pharmacy dispensed") ||
+                d.includes("follow-up")
+              );
+            })();
+          if (!isAppt) return false;
+          if (appointmentSubFilter !== "all") {
+            return getAppointmentSubAction(l) === appointmentSubFilter;
+          }
+          return true;
+        });
+      } else if (systemLogsTypeFilter === "triage") {
+        list = list.filter((l) => {
+          if (l.type === "triage") return true;
+          if (l.extraData?.caseId && !l.extraData?.tokenNo) return true;
+          const d = (l.desc || "").toLowerCase();
+          return (
+            d.includes("clinical triage") ||
+            d.includes("case id-") ||
+            d.includes("case id:") ||
+            d.includes("deleted case") ||
+            d.includes("case history")
+          );
+        });
+      } else {
+        list = list.filter((l) => l.type === systemLogsTypeFilter);
+      }
     }
     if (systemLogsSearch.trim()) {
       const q = systemLogsSearch.toLowerCase().trim();
@@ -506,11 +569,13 @@ export default function AdminSettingsPage() {
           l.userName?.toLowerCase().includes(q) ||
           l.email?.toLowerCase().includes(q) ||
           l.desc?.toLowerCase().includes(q) ||
-          l.type?.toLowerCase().includes(q)
+          l.type?.toLowerCase().includes(q) ||
+          String(l.extraData?.tokenNo || "").toLowerCase().includes(q) ||
+          String(l.extraData?.caseId || "").toLowerCase().includes(q)
       );
     }
     return list;
-  }, [systemLogs, systemLogsTypeFilter, systemLogsSearch]);
+  }, [systemLogs, systemLogsTypeFilter, appointmentSubFilter, systemLogsSearch]);
 
   // Paginated System Logs (50 logs at a time)
   const logsTotalPages = Math.max(1, Math.ceil(filteredSystemLogs.length / logsPerPage));
@@ -532,6 +597,10 @@ export default function AdminSettingsPage() {
         return { bg: "bg-rose-50 text-rose-800 border-rose-200", label: "REPORT" };
       case "booking":
         return { bg: "bg-teal-50 text-teal-800 border-teal-200", label: "BOOKING" };
+      case "appointment":
+        return { bg: "bg-teal-50 text-teal-800 border-teal-200", label: "APPOINTMENT" };
+      case "triage":
+        return { bg: "bg-emerald-50 text-emerald-800 border-emerald-200", label: "TRIAGE" };
       case "auth":
         return { bg: "bg-indigo-50 text-indigo-800 border-indigo-200", label: "LOGIN / AUTH" };
       case "quiz":
@@ -1755,17 +1824,22 @@ export default function AdminSettingsPage() {
                   <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
                     {[
                       { id: "all", label: "All Actions" },
+                      { id: "appointment", label: "📅 Appointment" },
+                      { id: "triage", label: "🩺 Triage" },
                       { id: "add", label: "➕ Add" },
                       { id: "edit", label: "✏️ Edit" },
                       { id: "delete", label: "🗑️ Delete" },
-                      { id: "booking", label: "📅 Booking" },
+                      { id: "booking", label: "🎫 Booking" },
                       { id: "report", label: "🚩 Report" },
                       { id: "settings", label: "⚙️ Settings" },
                       { id: "auth", label: "🔐 Login" },
                     ].map((pill) => (
                       <button
                         key={pill.id}
-                        onClick={() => setSystemLogsTypeFilter(pill.id)}
+                        onClick={() => {
+                          setSystemLogsTypeFilter(pill.id);
+                          if (pill.id !== "appointment") setAppointmentSubFilter("all");
+                        }}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer ${
                           systemLogsTypeFilter === pill.id
                             ? "bg-slate-900 text-white shadow-xs"
@@ -1777,6 +1851,34 @@ export default function AdminSettingsPage() {
                     ))}
                   </div>
                 </div>
+
+                {/* Appointment Sub-Filters (Booking / Follow-up / Dispensary Staff Status / Delete) */}
+                {systemLogsTypeFilter === "appointment" && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/80">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+                      Appointment Action:
+                    </span>
+                    {[
+                      { id: "all", label: "All Appointment" },
+                      { id: "booking", label: "📅 Booked" },
+                      { id: "follow_up", label: "📝 Follow-Up" },
+                      { id: "status", label: "🏥 Dispensary Status" },
+                      { id: "delete", label: "🗑️ Deleted / Cancelled" },
+                    ].map((sub) => (
+                      <button
+                        key={sub.id}
+                        onClick={() => setAppointmentSubFilter(sub.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer ${
+                          appointmentSubFilter === sub.id
+                            ? "bg-teal-700 text-white shadow-xs"
+                            : "bg-white text-slate-600 border border-slate-200 hover:bg-teal-50"
+                        }`}
+                      >
+                        {sub.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Logs Count & Live Indicator */}
@@ -1871,11 +1973,28 @@ export default function AdminSettingsPage() {
 
                             {/* Category Badge */}
                             <td className="p-3.5 whitespace-nowrap">
-                              <span
-                                className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[10px] font-extrabold border ${badge.bg}`}
-                              >
-                                {badge.label}
-                              </span>
+                              <div className="flex flex-col items-start gap-1">
+                                <span
+                                  className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[10px] font-extrabold border ${badge.bg}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                {(log.type === "appointment" || log.type === "booking" || Boolean(log.extraData?.tokenNo)) && (() => {
+                                  const sub = getAppointmentSubAction(log);
+                                  const subMap: Record<string, { cls: string; text: string }> = {
+                                    booking: { cls: "bg-sky-50 text-sky-700 border-sky-200", text: "BOOKED" },
+                                    follow_up: { cls: "bg-amber-50 text-amber-700 border-amber-200", text: "FOLLOW-UP" },
+                                    status: { cls: "bg-indigo-50 text-indigo-700 border-indigo-200", text: "STAFF STATUS" },
+                                    delete: { cls: "bg-rose-50 text-rose-700 border-rose-200", text: "DELETED" },
+                                  };
+                                  const info = subMap[sub];
+                                  return info ? (
+                                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-[9px] font-bold border ${info.cls}`}>
+                                      {info.text}
+                                    </span>
+                                  ) : null;
+                                })()}
+                              </div>
                             </td>
 
                             {/* Description */}
@@ -1883,6 +2002,31 @@ export default function AdminSettingsPage() {
                               <div className="text-slate-800 font-medium leading-relaxed">
                                 {log.desc}
                               </div>
+                              {(() => {
+                                const tok =
+                                  log.extraData?.tokenNo ||
+                                  log.desc?.match(/ESI-\d+[A-Z0-9-]*/i)?.[0] ||
+                                  "";
+                                const cid =
+                                  log.extraData?.caseId ||
+                                  log.desc?.match(/\bCA\d{4}[A-Z0-9]+\b/i)?.[0] ||
+                                  "";
+                                if (!tok && !cid) return null;
+                                return (
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                    {tok && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 font-mono text-[10px] font-bold">
+                                        Token: {tok}
+                                      </span>
+                                    )}
+                                    {cid && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono text-[10px] font-bold">
+                                        Case ID: {cid}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             {/* Timestamp */}

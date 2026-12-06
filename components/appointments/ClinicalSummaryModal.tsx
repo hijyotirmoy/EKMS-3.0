@@ -282,7 +282,19 @@ export function parseClinicalDossier(app: any) {
 }
 
 export function extractCallerId(app: any): string {
-  if (!app) return "CID0004A396";
+  if (!app) return "N/A";
+
+  const rawPhone = String(
+    app.phone ||
+      app.patientPhone ||
+      app.intake?.phone ||
+      app.clinicalRecord?.phone ||
+      app.clinicalOverview?.phone ||
+      ""
+  ).replace(/\D/g, "");
+  if (rawPhone.length >= 10) {
+    return `CAL${rawPhone.slice(-10)}`;
+  }
 
   const ip = extractIpNumber(app);
 
@@ -330,17 +342,17 @@ export function extractCallerId(app: any): string {
 
   const phone = String(app.phone || app.patientPhone || "").replace(/\D/g, "");
   if (phone.length >= 3) {
-    return `CID0004A${phone.slice(-3)}`;
+    return `CAL${phone}`;
   }
 
   if (app.tokenNo && typeof app.tokenNo === "string") {
     const digits = app.tokenNo.replace(/\D/g, "");
     if (digits) {
-      return `CID000${digits.slice(-4)}`;
+      return `CAL${digits.slice(-4)}`;
     }
   }
 
-  return "CID0004A396";
+  return "N/A";
 }
 
 function cleanStaffName(val?: string): string {

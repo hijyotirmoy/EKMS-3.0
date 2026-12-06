@@ -41,7 +41,10 @@ export async function POST(request) {
     const saved = await saveCase(caseData);
     if (!caseData._skipSheetWebhook) {
       try {
-        logCaseToSheetServer(saved);
+        await Promise.race([
+          logCaseToSheetServer(saved),
+          new Promise((res) => setTimeout(res, 4500)),
+        ]);
       } catch (_) {}
     }
     return NextResponse.json({

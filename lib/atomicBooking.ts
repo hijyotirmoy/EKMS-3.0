@@ -1,5 +1,7 @@
-import { doc, runTransaction, getDocs, collection, query, orderBy, limit } from "firebase/firestore";
+import { doc, setDoc, runTransaction, getDocs, collection, query, orderBy, limit } from "firebase/firestore";
 import { ALL_OPD_TIME_SLOTS, isSlotInPast, isLunchSlot, areSlotsMatching } from "./slotTiming";
+import { caseIdToGlobalIndex, globalIndexToCaseId, generateNextCaseRef } from "./caseId";
+import { bookingDb, getBookingDb, getOldBookingDb, getCasesSettingsDb } from "./firebase";
 
 // ------------------------------------------------------------------------------
 // Per-Database Quota / Permission Circuit Breaker (Prevents 429 retry storms)
@@ -197,7 +199,7 @@ async function runAtomicTransactionOnSingleDb(params: {
     };
   }
 
-  const maxOuterRetries = 3;
+  const maxOuterRetries = 6;
   for (let attempt = 0; attempt < maxOuterRetries; attempt++) {
     try {
       const txResult = await runTransaction(
@@ -568,6 +570,24 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
     });
 
     if (res.committed) {
+      // Best-effort non-blocking mirror of slot_locks to fallback DBs so failover DBs stay aware of claimed slots
+      if (!skipSlotLock && facilityName && requestedDate && res.timeSlot) {
+        const lockId = buildSlotLockId(facilityName, requestedDate, res.timeSlot);
+        const lockPayload = {
+          tokenNo: res.tokenNo,
+          docId: res.docId,
+          date: requestedDate,
+          timeSlot: res.timeSlot,
+          facilityName,
+          status: "active",
+          updatedAt: Date.now(),
+        };
+        candidateDbs.forEach((otherDb) => {
+          if (otherDb && otherDb !== targetDb && !isDbQuotaExhausted(otherDb)) {
+            setDoc(doc(otherDb, "slot_locks", lockId), lockPayload, { merge: true }).catch(() => {});
+          }
+        });
+      }
       return res;
     }
 
@@ -717,4 +737,64 @@ export async function atomicReleaseSlotLock(params: {
         })
       )
   );
+}
+
+/**
+ * Atomically allocate a strictly unique sequential Case Reference (e.g. CA0286AB01)
+ * using `counters/caseSequence` so concurrent Vercel serverless instances never collide
+ * or overwrite each other's Case History / Google Sheet rows.
+ */
+export async function allocateAtomicCaseRef(existingCases: any[] = []): Promise<string> {
+  let floorIdx = 285; // Safety floor above historical 2026-12-06 cases
+  if (Array.isArray(existingCases)) {
+    for (const c of existingCases) {
+      if (!c) continue;
+      const ref = typeof c === "string" ? c : (c.case_ref || c.case_id || c.caseId || c.id || "");
+      const idx = caseIdToGlobalIndex(ref);
+      if (idx !== null && idx > floorIdx) floorIdx = idx;
+    }
+  }
+
+  const counterDbs = [getBookingDb(), bookingDb, getOldBookingDb()].filter(
+    (d, i, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === i
+  );
+  const casesDb = getCasesSettingsDb();
+
+  for (const targetDb of counterDbs) {
+    try {
+      const refStr = await runTransaction(
+        targetDb,
+        async (tx) => {
+          const counterRef = doc(targetDb, "counters", "caseSequence");
+          const snap = await tx.get(counterRef);
+          const storedIdx = snap.exists() ? Number(snap.data()?.lastIndex) : -1;
+          let nextIdx = Math.max(!isNaN(storedIdx) ? storedIdx : -1, floorIdx) + 1;
+          let candidate = globalIndexToCaseId(nextIdx);
+
+          // Check up to 15 sequential candidates against cases collection if same or accessible
+          if (casesDb && targetDb === casesDb) {
+            for (let k = 0; k < 15; k++) {
+              const existingCaseSnap = await tx.get(doc(casesDb, "cases", candidate));
+              if (!existingCaseSnap.exists()) break;
+              nextIdx++;
+              candidate = globalIndexToCaseId(nextIdx);
+            }
+          }
+
+          tx.set(
+            counterRef,
+            { lastIndex: nextIdx, lastCaseRef: candidate, updatedAt: Date.now() },
+            { merge: true }
+          );
+          return candidate;
+        },
+        { maxAttempts: 2 }
+      );
+      if (refStr) return refStr;
+    } catch (err: any) {
+      if (isQuotaOrRateLimitError(err)) markDbQuotaExhausted(targetDb);
+    }
+  }
+
+  return generateNextCaseRef(existingCases);
 }

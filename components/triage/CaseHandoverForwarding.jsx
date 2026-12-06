@@ -40,7 +40,7 @@ import {
   BadgeCheck,
 } from "lucide-react";
 import { toast } from "sonner";
-import { getFirestoreDb, getBookingDb, getOldBookingDb, getSecondaryBookingDb, setBookingFailoverActive, auth } from "@/lib/firebase";
+import { getFirestoreDb, getBookingDb, getOldBookingDb, getSecondaryBookingDb, getCasesSettingsDb, setBookingFailoverActive, auth } from "@/lib/firebase";
 import { commitAtomicAppointment, atomicRescheduleSlotLock, atomicReleaseSlotLock, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
 import { doc, setDoc, getDoc, getDocs, where, collection, onSnapshot, query, orderBy, limit as firestoreLimit, runTransaction } from "firebase/firestore";
 import {
@@ -82,7 +82,7 @@ import {
   setCachedDoctorAvailability,
 } from "@/lib/clientCache";
 import { broadcastEvent, subscribeToSync } from "@/lib/broadcastSync";
-import { unrecordDeletedCase, formatAgentDisplayName } from "@/lib/activityLogger";
+import { unrecordDeletedCase, formatAgentDisplayName, logUserActivity } from "@/lib/activityLogger";
 import { archiveToRecentlyDeleted } from "@/lib/recentlyDeleted";
 import { getCallerIdForPhone } from "@/lib/callerId";
 import {
@@ -3155,10 +3155,13 @@ ${historySection}`;
             );
           }
           if (primaryTarget && fullCasePayload) {
-            syncTasks.push(
-              setDoc(doc(tDb, "cases", primaryTarget), fullCasePayload, { merge: true })
-                .catch((e) => console.warn("cases setDoc notice:", e?.message))
-            );
+            const csDb = getCasesSettingsDb() || tDb;
+            if (csDb) {
+              syncTasks.push(
+                setDoc(doc(csDb, "cases", primaryTarget), fullCasePayload, { merge: true })
+                  .catch((e) => console.warn("cases setDoc notice:", e?.message))
+              );
+            }
           }
         }
       } catch (e) {}
@@ -3196,6 +3199,17 @@ ${historySection}`;
           primaryTarget || caseRef
         ).catch((err) => console.warn("recordAppointmentBookingToSheet notice:", err))
       );
+      logUserActivity(candidateEmail || currentAgent?.email || "system@ekms.in", {
+        desc: `Appointment Booked: ${newBooking.patientName || "Beneficiary"} (Token No: ${unifiedReferenceNo}) at ${
+          (typeof targetFacilityName === "string" && targetFacilityName) ? targetFacilityName : (selectedFacility?.name || facilityDisplayName || newBooking.facilityName || newBooking.dispensaryName || "ESIS Dispensary")
+        } on ${apptDate || newBooking.date || ""} (${activeSlotToBook || newBooking.timeSlot || ""})`,
+        type: "appointment",
+        extraData: {
+          tokenNo: unifiedReferenceNo,
+          caseId: primaryTarget || caseRef || "",
+          action: "booking",
+        },
+      }).catch(() => {});
       if (primaryTarget && fullCasePayload) {
         syncTasks.push(
           api.post("/cases", { ...fullCasePayload, _skipSheetWebhook: true }).catch(() => {
@@ -3203,7 +3217,10 @@ ${historySection}`;
           })
         );
       }
-      Promise.allSettled(syncTasks).catch((e) => console.warn("Background booking persist notice:", e));
+      await Promise.race([
+        Promise.allSettled(syncTasks),
+        new Promise((res) => setTimeout(res, 4500)),
+      ]).catch((e) => console.warn("Background booking persist notice:", e));
 
     } catch (err) {
       console.error("Booking error:", err);

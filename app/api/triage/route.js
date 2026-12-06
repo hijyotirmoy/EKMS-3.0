@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getFacilities, saveCase, getCases, getCachedFacilities, getCachedCases } from "@/lib/db";
 import { logCaseToSheetServer } from "@/lib/serverSheetsSync";
 import { generateNextCaseRef } from "@/lib/caseId";
+import { allocateAtomicCaseRef } from "@/lib/atomicBooking";
 import { getCallerIdForPhone } from "@/lib/callerId";
 import {
   resolveCallerLocation,
@@ -630,7 +631,7 @@ export async function POST(request) {
       }
     }
 
-    const case_ref = intake.case_ref || generateNextCaseRef(existingCases, intake.phone);
+    const case_ref = intake.case_ref || (await allocateAtomicCaseRef(existingCases).catch(() => generateNextCaseRef(existingCases, intake.phone)));
     const caller_id = intake.caller_id || getCallerIdForPhone(intake.phone, existingCases);
 
     const casePayload = {
@@ -687,9 +688,12 @@ export async function POST(request) {
       } catch {
         saved = {};
       }
-      // Immediately log triage assessment to Google Sheet as "Call Only"
+      // Immediately log triage assessment to Google Sheet as "Call Only" (awaited with cap so Vercel never kills it)
       try {
-        logCaseToSheetServer({ ...casePayload, ...saved });
+        await Promise.race([
+          logCaseToSheetServer({ ...casePayload, ...saved }),
+          new Promise((res) => setTimeout(res, 4500)),
+        ]);
       } catch (sheetErr) {
         console.warn("Triage server sheet log notice:", sheetErr?.message);
       }
@@ -722,7 +726,7 @@ export async function POST(request) {
         fallbackCases = [];
       }
     }
-    const fallbackCaseRef = generateNextCaseRef(fallbackCases, safeIntake.phone);
+    const fallbackCaseRef = await allocateAtomicCaseRef(fallbackCases).catch(() => generateNextCaseRef(fallbackCases, safeIntake.phone));
     let fallbackFacilities = getCachedFacilities();
     if (!fallbackFacilities || fallbackFacilities.length === 0) {
       try {
@@ -857,7 +861,10 @@ export async function POST(request) {
         await saveCase(fbkCasePayload).catch(() => ({}));
       } catch {}
       try {
-        logCaseToSheetServer(fbkCasePayload);
+        await Promise.race([
+          logCaseToSheetServer(fbkCasePayload),
+          new Promise((res) => setTimeout(res, 4500)),
+        ]);
       } catch (sheetErr) {
         console.warn("Fallback triage server sheet log notice:", sheetErr?.message);
       }

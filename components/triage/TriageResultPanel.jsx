@@ -38,8 +38,10 @@ import { UrgencyBadge } from "./UrgencyBadge";
 import { summarizeRedFlags, getDispensaryOperatingStatus, deduplicateRedFlags, extractCallerReportedProblems } from "@/lib/triageEngine";
 import { doesCaseNeedMedicalTreatment } from "@/lib/clinicalScoring";
 import { CaseHandoverForwarding } from "./CaseHandoverForwarding";
-import { getCachedCases } from "@/lib/clientCache";
-import { isFacilityAccepting } from "@/lib/facilityAvailability";
+import { getCachedCases, getCachedFacilities, setCachedFacilities } from "@/lib/clientCache";
+import { isFacilityAccepting, syncFacilityAvailability } from "@/lib/facilityAvailability";
+import { db } from "@/lib/firebase";
+import { collection, getDocs } from "firebase/firestore";
 import facilitiesCacheData from "@/data/facilities_cache.json";
 import { MapWrapper } from "./map/MapWrapper";
 import { ASSAM_DISTRICTS } from "@/lib/districts";
@@ -1097,13 +1099,46 @@ export const TriageResultPanel = ({
     return () => window.removeEventListener("CASE_FORWARDED", handleCaseForwarded);
   }, [result]);
 
-  // Real-time facility availability sync
+  // Real-time facility availability & live facilities list sync
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
+  const [liveFacilities, setLiveFacilities] = useState(() => {
+    const cached = getCachedFacilities();
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+    return Array.isArray(facilitiesCacheData) ? facilitiesCacheData : [];
+  });
+
   useEffect(() => {
+    let active = true;
+    const syncLiveFacilities = async () => {
+      try {
+        syncFacilityAvailability();
+        const snap = await getDocs(collection(db, "facilities"));
+        if (!active || snap.empty) return;
+        const list = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ...data,
+            facility_type: data.type || data.facility_type || "Facility",
+            latitude: typeof data.lat === "number" ? data.lat : (typeof data.latitude === "number" ? data.latitude : null),
+            longitude: typeof data.lng === "number" ? data.lng : (typeof data.longitude === "number" ? data.longitude : null),
+          };
+        });
+        if (list.length > 0) {
+          setLiveFacilities(list);
+          setCachedFacilities(list);
+        }
+      } catch (e) {
+        console.warn("Triage live facilities sync notice:", e?.message);
+      }
+    };
+    syncLiveFacilities();
+
     const handleAvailChange = () => setAvailabilityVersion((v) => v + 1);
     window.addEventListener("facility_availability_change", handleAvailChange);
     window.addEventListener("storage", handleAvailChange);
     return () => {
+      active = false;
       window.removeEventListener("facility_availability_change", handleAvailChange);
       window.removeEventListener("storage", handleAvailChange);
     };
@@ -1247,13 +1282,18 @@ export const TriageResultPanel = ({
     let rawList = [...(effectiveRawFacs || [])];
 
     // Guarantee: Ensure ALL facilities accepting bookings are included, regardless of caller location / pincode
-    const allKnown = Array.isArray(facilitiesCacheData) ? facilitiesCacheData : [];
+    const allKnown = Array.isArray(liveFacilities) && liveFacilities.length > 0
+      ? liveFacilities
+      : (Array.isArray(facilitiesCacheData) ? facilitiesCacheData : []);
     const acceptingAll = allKnown.filter((f) => isFacilityAccepting(f));
-    const rawIds = new Set(rawList.map((f) => f.id || f.name));
+    const rawIds = new Set(rawList.flatMap((f) => [f.id, f.name, (f.name || "").toLowerCase().trim()]).filter(Boolean));
     for (const af of acceptingAll) {
-      if (!rawIds.has(af.id) && !rawIds.has(af.name)) {
+      const afNameLower = (af.name || "").toLowerCase().trim();
+      if (!rawIds.has(af.id) && !rawIds.has(af.name) && (!afNameLower || !rawIds.has(afNameLower))) {
         rawList.push(af);
-        rawIds.add(af.id || af.name);
+        if (af.id) rawIds.add(af.id);
+        if (af.name) rawIds.add(af.name);
+        if (afNameLower) rawIds.add(afNameLower);
       }
     }
 
@@ -1412,6 +1452,7 @@ export const TriageResultPanel = ({
     forwardedStatus,
     result,
     availabilityVersion,
+    liveFacilities,
   ]);
 
   const modalDrawerFacilities = useMemo(() => {

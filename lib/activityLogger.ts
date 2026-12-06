@@ -19,6 +19,8 @@ export interface ActivityEvent {
     | "quiz"
     | "course"
     | "booking"
+    | "appointment"
+    | "triage"
     | "download"
     | "delete"
     | "search"
@@ -90,6 +92,8 @@ export async function logUserActivity(
     quiz: "purple",
     course: "emerald",
     booking: "teal",
+    appointment: "teal",
+    triage: "emerald",
     facility: "amber",
     download: "teal",
     search: "slate",
@@ -277,11 +281,35 @@ export async function logSystemActivity(params: {
 }): Promise<void> {
   const email = params.user?.email || "system@ekms.in";
   const userName = formatAgentDisplayName(params.user?.name, email, params.user?.agentId);
+  const rawType = String(params.type || "").toUpperCase();
+
+  let mappedType: ActivityEvent["type"] = "general";
+  let mappedColor: ActivityEvent["color"] = "blue";
+  if (rawType === "TRIAGING" || rawType === "TRIAGE" || rawType === "DELETE_CASE" || rawType === "CASE_EDIT") {
+    mappedType = "triage";
+    mappedColor = "emerald";
+  } else if (
+    rawType === "BOOKING" ||
+    rawType === "APPOINTMENT" ||
+    rawType === "APPOINTMENT_FOLLOWUP" ||
+    rawType === "APPOINTMENT_STATUS" ||
+    rawType === "APPOINTMENT_DELETE"
+  ) {
+    mappedType = "appointment";
+    mappedColor = "teal";
+  }
+
+  const extraData: Record<string, any> = {};
+  if (params.caseId) extraData.caseId = params.caseId;
+  if (params.bookingId) extraData.tokenNo = params.bookingId;
+  if (params.type) extraData.subType = params.type;
+
   try {
     await logUserActivity(email, {
       desc: params.details || `Activity [${params.type || "TRIAGE"}] logged by ${userName}.`,
-      type: "general",
-      color: "emerald",
+      type: mappedType,
+      color: mappedColor,
+      extraData,
     });
   } catch (e) {}
 }

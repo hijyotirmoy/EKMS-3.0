@@ -33,7 +33,7 @@ import { extractClinicalEntities } from "@/lib/clinicalAdaptiveEngine";
 import { broadcastEvent, sendIpToEkmsData } from "@/lib/broadcastSync";
 import { appendCaseToLocalCache, getCachedCases, getOrCreateClientSyncId, getCachedStats, setCachedStats } from "@/lib/clientCache";
 import { logSystemActivity, formatAgentDisplayName } from "@/lib/activityLogger";
-import { getFirestoreDb } from "@/lib/firebase";
+import { getFirestoreDb, getCasesSettingsDb } from "@/lib/firebase";
 import { doc, setDoc } from "firebase/firestore";
 import { CallerHistorySection, getCallerIdForPhone } from "./CallerHistorySection";
 import { recordTriageCaseToSheet } from "@/lib/googleSheetsSync";
@@ -804,12 +804,12 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
       };
       appendCaseToLocalCache(caseRecord);
 
-      // Direct client-side Firestore write guarantees multi-agent sync even across hosts
+      // Direct client-side Firestore write to triage-cases-settings (or fallback) guarantees multi-agent sync
       try {
-        const db = getFirestoreDb();
-        if (db) {
+        const casesDb = getCasesSettingsDb() || getFirestoreDb();
+        if (casesDb) {
           const docId = caseRecord.case_ref || caseRecord.id;
-          await setDoc(doc(db, "cases", docId), caseRecord, { merge: true });
+          await setDoc(doc(casesDb, "cases", docId), caseRecord, { merge: true });
         }
       } catch (fsErr) {
         console.warn("Client Firestore case write notice:", fsErr);
@@ -1055,7 +1055,7 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
                 activeCallerId ? "text-primary dark:text-primary-foreground" : "text-muted-foreground"
               }`}
               value={activeCallerId || (form.phone && form.phone.replace(/\D/g, "").length >= 3 ? getCallerIdForPhone(form.phone) : "Pending phone...")}
-              placeholder="e.g. CID0005A810"
+              placeholder="e.g. CAL7845147854"
               title="Unique permanent Caller ID assigned to this phone number"
             />
           </Field>

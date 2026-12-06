@@ -258,8 +258,7 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
     const targetBookingDb = getActiveBookingDb() || bookingDb;
     const q = query(
       collection(targetBookingDb, "dispensary_appointments"),
-      orderBy("createdAt", "desc"),
-      limit(250)
+      orderBy("createdAt", "desc")
     );
 
     const unsub = onSnapshot(

@@ -118,8 +118,7 @@ export default function ReceptionDeskPage() {
     const activeDb = getBookingDb() || bookingDb;
     const q = query(
       collection(activeDb, "dispensary_appointments"),
-      orderBy("createdAt", "desc"),
-      limit(150)
+      orderBy("createdAt", "desc")
     );
 
     const unsub = onSnapshot(
@@ -356,8 +355,9 @@ export default function ReceptionDeskPage() {
 
       if (isNonClin) {
         logUserActivity(user?.email, {
-          desc: `Reception Check-in & Completed: ${activePatient.ipName} (Token ${activePatient.tokenNo}) - Non-Clinical Visit Finalized at Reception`,
-          type: "edit",
+          desc: `Reception Check-in & Completed: ${activePatient.ipName} (Token No: ${activePatient.tokenNo}) - Non-Clinical Visit Finalized at Reception`,
+          type: "appointment",
+          extraData: { tokenNo: activePatient.tokenNo, action: "reception_status" },
         });
 
         toast.success(`Non-Clinical Visit Checked In & Completed at Reception! (Visit finalized)`);
@@ -373,8 +373,9 @@ export default function ReceptionDeskPage() {
         }).catch((e) => console.warn("Doctor notification dispatch warning:", e));
 
         logUserActivity(user?.email, {
-          desc: `Reception Check-in: ${activePatient.ipName} (Token ${activePatient.tokenNo}) sent to Doctor queue`,
-          type: "edit",
+          desc: `Reception Check-in: ${activePatient.ipName} (Token No: ${activePatient.tokenNo}) sent to Doctor queue`,
+          type: "appointment",
+          extraData: { tokenNo: activePatient.tokenNo, action: "reception_status" },
         });
 
         toast.success(`Patient Checked In! Forwarded to Doctor consultation queue.`);

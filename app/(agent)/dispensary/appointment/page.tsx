@@ -267,8 +267,7 @@ export default function AppointmentPage() {
     const activeDb = getBookingDb() || bookingDb;
     const q = query(
       collection(activeDb, "dispensary_appointments"),
-      orderBy("createdAt", "desc"),
-      limit(250)
+      orderBy("createdAt", "desc")
     );
 
     const unsub = onSnapshot(
@@ -528,8 +527,9 @@ export default function AppointmentPage() {
       ).catch((e) => console.warn("Google Sheet cancellation sync notice:", e));
       toast.info(`Appointment ${cancelModalApp.tokenNo} cancelled.`);
       logUserActivity(user?.email, {
-        desc: `Cancelled appointment ${cancelModalApp.tokenNo} for ${cancelModalApp.ipName}. Reason: ${finalReason}`,
-        type: "edit",
+        desc: `Cancelled appointment (Token No: ${cancelModalApp.tokenNo}) for ${cancelModalApp.ipName}. Reason: ${finalReason}`,
+        type: "appointment",
+        extraData: { tokenNo: cancelModalApp.tokenNo, action: "cancel" },
       });
       setCancelModalApp(null);
     } catch (e: any) {
@@ -627,8 +627,9 @@ export default function AppointmentPage() {
       await deleteAppointmentFromAllDatabases(app);
       toast.success(`Appointment ${app.tokenNo} deleted from all databases.`);
       logUserActivity(user?.email, {
-        desc: `Deleted appointment record ${app.tokenNo} from all databases`,
-        type: "delete",
+        desc: `Deleted appointment record (Token No: ${app.tokenNo}) from all databases`,
+        type: "appointment",
+        extraData: { tokenNo: app.tokenNo, action: "delete" },
       });
     } catch (e: any) {
       toast.error("Failed to delete appointment record.");

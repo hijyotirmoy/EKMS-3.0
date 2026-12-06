@@ -3,14 +3,15 @@ import { db } from "@/lib/firebase";
 import { collection, getDocs } from "firebase/firestore";
 
 let memoryFacilities: any[] = Array.isArray(facilitiesCacheData) && facilitiesCacheData.length > 0 ? facilitiesCacheData : [];
-let isFetchedFromFirestore = memoryFacilities.length > 0;
+let isFetchedFromFirestore = false;
+let lastFetchedAt = 0;
 
 export function getCachedFacilities(): any[] {
   return memoryFacilities;
 }
 
 export async function getFacilities(): Promise<any[]> {
-  if (isFetchedFromFirestore && memoryFacilities.length > 0) {
+  if (isFetchedFromFirestore && memoryFacilities.length > 0 && Date.now() - lastFetchedAt < 60000) {
     return memoryFacilities;
   }
 
@@ -30,6 +31,7 @@ export async function getFacilities(): Promise<any[]> {
       if (list.length > 0) {
         memoryFacilities = list;
         isFetchedFromFirestore = true;
+        lastFetchedAt = Date.now();
         return memoryFacilities;
       }
     }

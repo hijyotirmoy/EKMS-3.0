@@ -553,9 +553,9 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
       if (db) {
         let qRef;
         try {
-          qRef = query(collection(db, "cases"), orderBy("created_at", "desc"), limit(60));
+          qRef = query(collection(db, "cases"), orderBy("created_at", "desc"));
         } catch (_) {
-          qRef = query(collection(db, "cases"), limit(60));
+          qRef = query(collection(db, "cases"));
         }
         unsub = onSnapshot(
           qRef,
@@ -817,10 +817,11 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
       const query = q.toLowerCase().trim();
       list = list.filter((c) => {
         const callerId = String(
+          (c.intake?.phone ? getCallerIdForPhone(c.intake.phone) : "") ||
           c.caller_id ||
           c.intake?.caller_id ||
           c.intake?.callerId ||
-          (c.intake?.phone ? getCallerIdForPhone(c.intake.phone) : "")
+          ""
         ).toLowerCase();
         const matchCallerId = callerId.includes(query);
         const matchName = c.intake?.caller_name?.toLowerCase().includes(query);
@@ -1471,7 +1472,7 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
                       </td>
                       <td className="py-3.5 pr-3">
                         <span className="text-xs font-bold text-slate-700 font-mono tracking-wider">
-                          {c.caller_id || c.intake?.caller_id || getCallerIdForPhone(c.intake?.phone)}
+                          {(c.intake?.phone ? getCallerIdForPhone(c.intake.phone) : "") || c.caller_id || c.intake?.caller_id || "—"}
                         </span>
                       </td>
                       <td className="py-3.5 pr-3">
@@ -1988,7 +1989,7 @@ function CaseConversationModal({ caseItem: initialCaseItem, allCases = [], curre
                   AI & Agent Consultation
                 </h3>
                 <span className="mono rounded-md bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20 px-2 py-0.5 text-xs font-bold font-mono">
-                  {caseItem.caller_id || caseItem.intake?.caller_id || getCallerIdForPhone(caseItem.intake?.phone)}
+                  {(caseItem.intake?.phone ? getCallerIdForPhone(caseItem.intake.phone) : "") || caseItem.caller_id || caseItem.intake?.caller_id || "—"}
                 </span>
                 <span className="mono rounded-md bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 text-xs font-bold">
                   {caseItem.case_ref}

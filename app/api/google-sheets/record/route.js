@@ -252,7 +252,9 @@ export async function POST(request) {
 
     const isBooking = Boolean(bookingRefId || body.record_type === "Booking Done");
     const cleanPhone = String(body.phone_no || body.phone || "").replace(/\D/g, "");
-    const callerId = body.caller_id || body.callerId || (cleanPhone.length >= 10 ? `CAL-${cleanPhone.slice(-10)}` : (cleanPhone ? `CAL-${cleanPhone}` : ""));
+    const callerId = cleanPhone.length >= 10
+      ? `CAL${cleanPhone.slice(-10)}`
+      : (body.caller_id || body.callerId || (cleanPhone ? `CAL${cleanPhone}` : ""));
     const rawIp =
       body.ip_no ||
       body.ipNo ||
