@@ -514,7 +514,7 @@ export default function AppointmentPage() {
         )
       );
       await atomicReleaseSlotLock({
-        dbs: targets,
+        dbs: [getBookingDb(), bookingDb, oldDb].filter((d, i, arr) => d && arr.indexOf(d) === i),
         facilityName: cancelModalApp.dispensaryName || (cancelModalApp as any).facilityName,
         dateStr: cancelModalApp.date,
         timeSlot: cancelModalApp.timeSlot,

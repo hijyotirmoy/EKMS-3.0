@@ -594,8 +594,8 @@ function reconcileWithLiveSnapshot(currentList: any[] = [], liveList: any[] = []
           merged.dispensedAt = Number(merged.doctorConsultedAt) + 60000;
         }
       } else if (isClin && !hasDoctorConsulted) {
-        // Clinical but doctor hasn't consulted: only clean if not already completed/dispensed/visited
-        if (merged.status !== "completed" && merged.status !== "dispensed" && merged.status !== "visited") {
+        // Clinical but doctor hasn't consulted: only clean if not already completed/dispensed/visited/cancelled
+        if (merged.status !== "completed" && merged.status !== "dispensed" && merged.status !== "visited" && merged.status !== "cancelled") {
           delete merged.dispensedBy;
           delete merged.pharmacistName;
           delete merged.dispensedAt;
@@ -1712,58 +1712,124 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
       const tDb = getFirestoreDb();
       const sDb = getSecondaryBookingDb();
 
-      const cancelTargets = [bDb, oldDb, tDb, sDb].filter(
-        (d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx
-      );
-      await Promise.allSettled(
-        cancelTargets.map((targetDb) =>
-          setDoc(doc(targetDb, "dispensary_appointments", docId), cancelData, { merge: true }).catch((e: any) => {
-            if (isQuotaOrRateLimitError(e)) markDbQuotaExhausted(targetDb);
-          })
-        )
-      );
+      const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+        Promise.race([p, new Promise<T>((res) => setTimeout(() => res(fallback), ms))]);
 
-      await atomicReleaseSlotLock({
-        dbs: cancelTargets,
-        facilityName: cancelModal.app.dispensaryName || cancelModal.app.facilityName,
-        dateStr: cancelModal.app.date,
-        timeSlot: cancelModal.app.timeSlot,
-      }).catch(() => {});
+      // Always include booking DBs (triage-booking & ekmsbooking) for explicit cancellation
+      const bookingTargets = [bDb, oldDb].filter(
+        (d, idx, arr) => d && arr.indexOf(d) === idx
+      );
+      const tok = String(cancelModal.app.tokenNo || cancelModal.app.referenceNo || "").trim();
+      const rawId = String(cancelModal.app.id || "").trim();
+      const candidateDocIds = Array.from(new Set([rawId, docId].filter(Boolean)));
 
-      // Keep associated triage case intact as call_only in Firestore & views
-      const caseRefToRevert = cancelModal.app.caseRef || cancelModal.app.case_ref;
-      if (caseRefToRevert) {
-        try {
-          const tDb = getFirestoreDb();
-          if (tDb) {
-            await setDoc(
-              doc(tDb, "cases", caseRefToRevert),
-              {
-                status: "call_only",
-                booking_status: "call_only",
-                booked_appointment: null,
-                has_appointment: false,
-              },
-              { merge: true }
+      let anyDbUpdated = false;
+      let lastWriteError = "";
+
+      const primaryWrite = Promise.allSettled(
+        bookingTargets.map(async (targetDb) => {
+          const isPrimary = targetDb === bDb;
+          const dbWrite = Promise.allSettled(
+            candidateDocIds.map(async (cId) => {
+              try {
+                await setDoc(doc(targetDb, "dispensary_appointments", cId), cancelData, { merge: true });
+                anyDbUpdated = true;
+              } catch (innerErr: any) {
+                lastWriteError = innerErr?.message || String(innerErr);
+                if (isQuotaOrRateLimitError(innerErr)) markDbQuotaExhausted(targetDb);
+              }
+            })
+          );
+          await withTimeout(dbWrite, isPrimary ? 6000 : 3500, undefined);
+
+          if (tok && isPrimary) {
+            await withTimeout(
+              (async () => {
+                const qSnap = await getDocs(
+                  query(collection(targetDb, "dispensary_appointments"), where("tokenNo", "==", tok))
+                ).catch(() => null);
+                if (qSnap && !qSnap.empty) {
+                  await Promise.allSettled(
+                    qSnap.docs
+                      .filter((dSnap) => !candidateDocIds.includes(dSnap.id))
+                      .map(async (dSnap) => {
+                        await setDoc(dSnap.ref, cancelData, { merge: true });
+                        anyDbUpdated = true;
+                      })
+                  );
+                }
+              })(),
+              3500,
+              undefined
             );
           }
-        } catch (_) {}
+        })
+      );
+
+      await withTimeout(primaryWrite, 7000, undefined);
+
+      if (!anyDbUpdated) {
+        toast.error(`Failed to cancel appointment in database${lastWriteError ? `: ${lastWriteError}` : " (timed out)."}`);
+        return;
+      }
+
+      // Release slot lock & revert triage case in parallel with a 3s cap so UI never hangs
+      const backgroundCleanup: Promise<any>[] = [
+        atomicReleaseSlotLock({
+          dbs: bookingTargets,
+          facilityName: cancelModal.app.dispensaryName || cancelModal.app.facilityName,
+          dateStr: cancelModal.app.date,
+          timeSlot: cancelModal.app.timeSlot,
+        }).catch(() => {}),
+      ];
+
+      const caseRefToRevert = cancelModal.app.caseRef || cancelModal.app.case_ref;
+      if (caseRefToRevert) {
+        const caseRevertPayload = {
+          status: "call_only",
+          booking_status: "call_only",
+          booked_appointment: null,
+          has_appointment: false,
+        };
+        [sDb, tDb]
+          .filter((d, idx, arr) => d && arr.indexOf(d) === idx)
+          .forEach((caseDb) => {
+            backgroundCleanup.push(
+              setDoc(doc(caseDb, "cases", caseRefToRevert), caseRevertPayload, { merge: true }).catch(() => {})
+            );
+          });
         broadcastEvent("CASE_APPOINTMENT_CANCELLED", { case_ref: caseRefToRevert });
       }
 
+      await withTimeout(Promise.allSettled(backgroundCleanup), 3000, undefined);
+
+      // Immediately reflect cancellation in local state & cache
+      const updatedApp = { ...cancelModal.app, ...cancelData };
+      setAppointments((prev) =>
+        prev.map((a) => {
+          const aId = a.id || a.tokenNo || a.referenceNo;
+          return aId === targetId || (tok && a.tokenNo === tok) ? { ...a, ...cancelData } : a;
+        })
+      );
       updateAppointmentInCache(targetId, cancelData);
       broadcastEvent("APPOINTMENTS_UPDATED", {
-        appointment: { ...cancelModal.app, ...cancelData },
+        appointment: updatedApp,
       });
       recordAppointmentBookingToSheet(
         {
-          ...cancelModal.app,
-          ...cancelData,
+          ...updatedApp,
           status: "cancelled",
           is_status_update: true,
         },
         currentAgent
       ).catch(() => {});
+      try {
+        logUserActivity(currentAgent?.email || "system@ekms.in", {
+          desc: `Cancelled appointment (Token No: ${tok || targetId}) for ${cancelModal.app.patientName || cancelModal.app.ipName || "Patient"}. Reason: ${cancelData.cancellationReason}`,
+          type: "appointment",
+          extraData: { tokenNo: tok || targetId, action: "cancel" },
+        });
+      } catch (_) {}
 
       toast.success(`Appointment #${cancelModal.app.tokenNo || targetId} cancelled.`);
       setCancelModal({ open: false, app: null, reason: "" });

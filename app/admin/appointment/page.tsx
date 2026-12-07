@@ -828,7 +828,7 @@ export default function AdminManageAppointmentPage() {
         )
       );
       await atomicReleaseSlotLock({
-        dbs: targets,
+        dbs: [getBookingDb(), bookingDb, oldDb].filter((d, idx, arr) => d && !isDbQuotaExhausted(d) && arr.indexOf(d) === idx),
         facilityName: cancelModalApp.dispensaryName || (cancelModalApp as any).facilityName,
         dateStr: cancelModalApp.date,
         timeSlot: cancelModalApp.timeSlot,

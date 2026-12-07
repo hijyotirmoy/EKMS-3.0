@@ -721,6 +721,7 @@ export async function atomicReleaseSlotLock(params: {
       .filter((d) => {
         if (!d || isDbQuotaExhausted(d)) return false;
         const k = getDbProjectKey(d);
+        if (k === "ekms-app" || k === "triage-cases-settings") return false;
         if (k && seen.has(k)) return false;
         if (k) seen.add(k);
         return true;
