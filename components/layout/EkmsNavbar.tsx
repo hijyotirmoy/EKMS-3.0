@@ -17,7 +17,7 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import NotificationModal from "@/components/common/NotificationModal";
-import { getLocalReadNotifications } from "@/lib/notificationService";
+import { getLocalReadNotifications, NOTIFICATIONS_PAUSED } from "@/lib/notificationService";
 import { isPageRestricted } from "@/lib/pageAccess";
 
 interface EkmsNavbarProps {
@@ -96,7 +96,7 @@ export default function EkmsNavbar({ onToggleSidebar }: EkmsNavbarProps) {
 
   // Sync Notifications Badge (only if logged in)
   useEffect(() => {
-    if (!isLoggedIn || !user?.email) {
+    if (NOTIFICATIONS_PAUSED || !isLoggedIn || !user?.email) {
       setNotificationCount(0);
       return;
     }
@@ -408,18 +408,20 @@ export default function EkmsNavbar({ onToggleSidebar }: EkmsNavbarProps) {
               </nav>
 
               {/* Notification Bell */}
-              <button
-                onClick={() => setIsNotifOpen(true)}
-                className="relative p-2 text-slate-700 hover:bg-slate-100 rounded-full transition-colors"
-                title="Notifications"
-              >
-                <Bell className="w-5 h-5 text-slate-700" />
-                {notificationCount > 0 && (
-                  <span className="absolute top-1 right-1 min-w-[17px] h-[17px] px-1 bg-rose-600 text-white rounded-full text-[9px] font-extrabold flex items-center justify-center border-2 border-white shadow-xs animate-pulse pointer-events-none">
-                    {notificationCount > 9 ? "9+" : notificationCount}
-                  </span>
-                )}
-              </button>
+              {!NOTIFICATIONS_PAUSED && (
+                <button
+                  onClick={() => setIsNotifOpen(true)}
+                  className="relative p-2 text-slate-700 hover:bg-slate-100 rounded-full transition-colors"
+                  title="Notifications"
+                >
+                  <Bell className="w-5 h-5 text-slate-700" />
+                  {notificationCount > 0 && (
+                    <span className="absolute top-1 right-1 min-w-[17px] h-[17px] px-1 bg-rose-600 text-white rounded-full text-[9px] font-extrabold flex items-center justify-center border-2 border-white shadow-xs animate-pulse pointer-events-none">
+                      {notificationCount > 9 ? "9+" : notificationCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               {/* Sign In / Profile Avatar */}
               {isLoggedIn && user ? (

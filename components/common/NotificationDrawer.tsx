@@ -82,6 +82,12 @@ export default function NotificationDrawer({ isOpen, onClose }: NotificationDraw
 
   // 1. Sync User Notifications & Announcements (Reading exclusively from new logsDb account only when open)
   useEffect(() => {
+    if (NOTIFICATIONS_PAUSED) {
+      setNotifications([]);
+      setAnnouncements([]);
+      setLoading(false);
+      return;
+    }
     if (!isOpen) return;
 
     let notifsFromLogsDb: AppNotification[] = [];

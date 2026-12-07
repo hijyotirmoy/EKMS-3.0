@@ -6,6 +6,7 @@ import { collection, query, orderBy, limit, onSnapshot } from "firebase/firestor
 import { logsDb } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { AppNotification } from "@/lib/types";
+import { NOTIFICATIONS_PAUSED } from "@/lib/notificationService";
 
 export default function NativeNotificationSync() {
   const { user, userProfile, isAdmin } = useAuth();
@@ -15,7 +16,7 @@ export default function NativeNotificationSync() {
   const isFirstLoad = useRef(true);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (NOTIFICATIONS_PAUSED || typeof window === "undefined") return;
 
     let cleanupListener: (() => void) | null = null;
 
@@ -238,7 +239,7 @@ export default function NativeNotificationSync() {
 
   // Real-Time Cross-App Sync with EKMS Triage (BroadcastChannel & localStorage)
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (NOTIFICATIONS_PAUSED || typeof window === "undefined") return;
 
     let ch: BroadcastChannel | null = null;
     try {

@@ -77,6 +77,11 @@ export default function AdminAnnouncementsPage() {
 
   // 1. Fetch from BOTH `notifications` and `announcements` Collections in logsDb in Real Time
   useEffect(() => {
+    if (NOTIFICATIONS_PAUSED) {
+      setItems([]);
+      setLoading(false);
+      return;
+    }
     let notifsFromDb: AppNotification[] = [];
     let annFromDb: AppNotification[] = [];
 
