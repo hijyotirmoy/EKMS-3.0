@@ -76,7 +76,7 @@ import {
   areFacilitiesMatching,
 } from "@/lib/slotTiming";
 import { isFacilityAccepting, syncFacilityAvailability } from "@/lib/facilityAvailability";
-import { recordAppointmentBookingToSheet, GOOGLE_SHEET_URL } from "@/lib/googleSheetsSync";
+import { recordAppointmentBookingToSheet, extractClinicalAndStaffDetails, GOOGLE_SHEET_URL } from "@/lib/googleSheetsSync";
 import { archiveToRecentlyDeleted } from "@/lib/recentlyDeleted";
 import { logUserActivity } from "@/lib/activityLogger";
 import { api } from "@/lib/api";
@@ -2770,13 +2770,18 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
       "Time Slot",
       "Status",
       "Chief Complaint",
+      "Red Flags",
+      "Comorbidity",
+      "History of Present Illness (Duration)",
+      "Associated Symptoms",
       "Booked By Agent",
       "Booked At",
     ];
 
     const rows = filteredAppointments.map((a) => {
       const cleanDigits = String(a.phone || a.patientPhone || "").replace(/\D/g, "");
-      const callerId = cleanDigits.length >= 10 ? `CAL-${cleanDigits.slice(-10)}` : (cleanDigits ? `CAL-${cleanDigits}` : "CAL-0000000000");
+      const callerId = cleanDigits.length >= 10 ? `CAL${cleanDigits.slice(-10)}` : (cleanDigits ? `CAL${cleanDigits}` : "CAL0000000000");
+      const clinical: any = extractClinicalAndStaffDetails(a);
 
       return [
         a.tokenNo || a.referenceNo || a.id || "",
@@ -2792,6 +2797,10 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         a.timeSlot || "",
         a.status || "scheduled",
         (a.chiefComplaint || a.purpose || "").replace(/(\r\n|\n|\r)/gm, " "),
+        String(clinical.clinical_red_flags || "None reported").replace(/(\r\n|\n|\r)/gm, " "),
+        String(clinical.comorbidity || "None reported").replace(/(\r\n|\n|\r)/gm, " "),
+        String(clinical.hpi_duration || "Reported today").replace(/(\r\n|\n|\r)/gm, " "),
+        String(clinical.associated_symptoms || "None reported").replace(/(\r\n|\n|\r)/gm, " "),
         a.bookedByName || a.bookedBy || "",
         a.bookedAt || "",
       ];

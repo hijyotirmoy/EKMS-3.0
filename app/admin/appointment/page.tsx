@@ -33,6 +33,7 @@ import { logUserActivity } from "@/lib/activityLogger";
 import { getCachedAppointments, setCachedAppointments } from "@/lib/clientCache";
 import { getTodayDateString } from "@/lib/slotTiming";
 import { getCallerIdForPhone } from "@/lib/callerId";
+import { extractClinicalAndStaffDetails } from "@/lib/googleSheetsSync";
 import {
   CalendarClock,
   CalendarCheck,
@@ -1059,8 +1060,11 @@ export default function AdminManageAppointmentPage() {
       const rows = listToExport.map((app) => {
         const cleanPhone = String(app.phone || "").replace(/\D/g, "");
         const rawApp = app as any;
-        const callerId = (rawApp.caller_id && !rawApp.caller_id.startsWith("CAL-")) ? rawApp.caller_id : ((rawApp.callerId && !rawApp.callerId.startsWith("CAL-")) ? rawApp.callerId : (cleanPhone ? getCallerIdForPhone(cleanPhone) : ""));
+        const callerId = cleanPhone.length >= 10
+          ? getCallerIdForPhone(cleanPhone)
+          : ((rawApp.caller_id && !rawApp.caller_id.startsWith("CAL-")) ? rawApp.caller_id : ((rawApp.callerId && !rawApp.callerId.startsWith("CAL-")) ? rawApp.callerId : (cleanPhone ? getCallerIdForPhone(cleanPhone) : "")));
         const bookedByAccount = app.bookedByName || rawApp.bookedBy || rawApp.agentName || (app.bookedByEmail ? app.bookedByEmail.split('@')[0] : "Staff");
+        const clinical: any = extractClinicalAndStaffDetails(rawApp);
 
         return {
           "Token / Ref": app.tokenNo || app.referenceNo || app.id || "",
@@ -1076,6 +1080,10 @@ export default function AdminManageAppointmentPage() {
           "Booked By": bookedByAccount,
           "OPD Slot Schedule": `${app.date || ""} ${app.timeSlot || ""}`.trim(),
           "Chief Complaint": app.chiefComplaint || app.purpose || "",
+          "Red Flags": clinical.clinical_red_flags || "None reported",
+          "Comorbidity": clinical.comorbidity || "None reported",
+          "History of Present Illness (Duration)": clinical.hpi_duration || "Reported today",
+          "Associated Symptoms": clinical.associated_symptoms || "None reported",
           "Status": (app.status || "scheduled").toUpperCase(),
           "Reception Check-in": app.receptionCheckedInAt ? `${getStaffName(app.receptionCheckedInBy || app.visitedBy)} (${formatStaffTimestamp(app.receptionCheckedInAt)})` : "—",
           "Doctor Prescribed": app.doctorConsultedAt ? `${getDoctorName(app.doctorName)} (${formatStaffTimestamp(app.doctorConsultedAt)})` : "—",

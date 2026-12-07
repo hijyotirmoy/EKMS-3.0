@@ -61,14 +61,41 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    if (!body || !body.date || (!body.doctorId && !body.doctorEmail)) {
+
+    // Support batch { doctors, records } payload from DoctorAvailabilityModal
+    if (body && Array.isArray(body.records)) {
+      const savedRecords: any[] = [];
+      for (const rec of body.records) {
+        const recId = rec?.doctorId || rec?.doctorEmail || rec?.doctorName || rec?.id;
+        if (!rec || !rec.date || !recId) continue;
+        const cleanRecDocId = String(recId).toLowerCase().replace(/[^a-zA-Z0-9_-]/g, "_");
+        const recDocId = rec.id || `${cleanRecDocId}_${rec.date}`;
+        const recPayload = {
+          ...rec,
+          id: recDocId,
+          updatedAt: Date.now(),
+        };
+        await Promise.allSettled([
+          bookingDb ? setDoc(doc(bookingDb, "doctor_availability", recDocId), recPayload, { merge: true }) : Promise.resolve(),
+          db ? setDoc(doc(db, "doctor_availability", recDocId), recPayload, { merge: true }) : Promise.resolve(),
+        ]);
+        savedRecords.push(recPayload);
+      }
+      return NextResponse.json(
+        { success: true, message: "Doctor availability batch saved", count: savedRecords.length, records: savedRecords },
+        { status: 200, headers: CORS_HEADERS }
+      );
+    }
+
+    const docIdentifier = body?.doctorId || body?.doctorEmail || body?.doctorName || body?.id;
+    if (!body || !body.date || !docIdentifier) {
       return NextResponse.json(
         { success: false, error: "Missing required fields: doctorId/doctorEmail, date" },
         { status: 400, headers: CORS_HEADERS }
       );
     }
 
-    const cleanDoctorId = String(body.doctorId || body.doctorEmail).toLowerCase().replace(/[^a-zA-Z0-9_-]/g, "_");
+    const cleanDoctorId = String(docIdentifier).toLowerCase().replace(/[^a-zA-Z0-9_-]/g, "_");
     const docId = body.id || `${cleanDoctorId}_${body.date}`;
 
     const payload = {

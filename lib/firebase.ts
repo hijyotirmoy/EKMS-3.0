@@ -109,6 +109,7 @@ export const db = (() => {
   try {
     return initializeFirestore(app, {
       localCache: createOptimizedFirestoreCache(),
+      experimentalAutoDetectLongPolling: true,
     });
   } catch (e) {
     return getFirestore(app);
@@ -124,6 +125,7 @@ export const bookingDb = (() => {
   try {
     return initializeFirestore(bookingApp, {
       localCache: createOptimizedFirestoreCache(),
+      experimentalAutoDetectLongPolling: true,
     });
   } catch (e) {
     return getFirestore(bookingApp);
@@ -138,6 +140,7 @@ export const oldBookingDb = (() => {
   try {
     return initializeFirestore(oldBookingApp, {
       localCache: createOptimizedFirestoreCache(),
+      experimentalAutoDetectLongPolling: true,
     });
   } catch (e) {
     return getFirestore(oldBookingApp);
@@ -152,6 +155,7 @@ export const logsDb = (() => {
   try {
     return initializeFirestore(logsApp, {
       localCache: createOptimizedFirestoreCache(),
+      experimentalAutoDetectLongPolling: true,
     });
   } catch (e) {
     return getFirestore(logsApp);
@@ -166,6 +170,7 @@ export const casesSettingsDb = (() => {
   try {
     return initializeFirestore(casesSettingsApp, {
       localCache: createOptimizedFirestoreCache(),
+      experimentalAutoDetectLongPolling: true,
     });
   } catch (e) {
     return getFirestore(casesSettingsApp);
