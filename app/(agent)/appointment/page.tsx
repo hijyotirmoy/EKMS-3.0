@@ -2460,11 +2460,6 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
           facilityName: manualBookingModal.dispensaryName,
           minFloorSeq: maxLocalSeq,
           autoBumpSlot: true,
-          patientLockKey: buildPatientBookingLockId(
-            manualBookingModal.dispensaryName,
-            targetDate,
-            manualBookingModal.phone.trim() || manualBookingModal.ipNumber.trim()
-          ),
           buildRecord: buildManualPayload,
         });
 

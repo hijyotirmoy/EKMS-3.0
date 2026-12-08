@@ -2851,7 +2851,7 @@ ${historySection}`;
       const patientLockKey = buildPatientBookingLockId(
         resolvedFacilityName,
         apptDate,
-        newBooking.patientPhone || resolvedIpNumber || primaryTarget || caseRef
+        primaryTarget || caseRef
       );
       if (isModifyingExisting) {
         const lockRes = await atomicRescheduleSlotLock({

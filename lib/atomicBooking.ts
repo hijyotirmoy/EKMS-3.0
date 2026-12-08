@@ -347,34 +347,28 @@ async function runAtomicTransactionOnSingleDb(params: {
 
           if (useLocks) {
             let foundFreeSlot = false;
-            for (let i = 0; i < slotCandidates.length; i++) {
-              const slotCand = slotCandidates[i];
-              const lockRef =
-                i === 0 && firstLockRef
-                  ? firstLockRef
-                  : doc(targetDb, "slot_locks", buildSlotLockId(facilityName, requestedDate, slotCand));
-              const lockSnap =
-                i === 0 && firstLockSnap
-                  ? firstLockSnap
-                  : await transaction.get(lockRef);
 
+            const checkLockEntry = async (
+              slotCand: string,
+              lockRef: any,
+              lockSnap: any,
+              idx: number
+            ): Promise<boolean> => {
               if (!lockSnap.exists()) {
                 chosenSlot = slotCand;
                 chosenLockRef = lockRef;
-                slotWasBumped = i > 0;
+                slotWasBumped = idx > 0;
                 foundFreeSlot = true;
-                break;
+                return true;
               }
-
               const lockData = lockSnap.data() || {};
               if (lockData.status === "cancelled") {
                 chosenSlot = slotCand;
                 chosenLockRef = lockRef;
-                slotWasBumped = i > 0;
+                slotWasBumped = idx > 0;
                 foundFreeSlot = true;
-                break;
+                return true;
               }
-
               const linkedToken = String(lockData.tokenNo || lockData.docId || "").trim();
               if (linkedToken) {
                 const linkedSnap = await transaction.get(doc(targetDb, "dispensary_appointments", linkedToken));
@@ -382,22 +376,72 @@ async function runAtomicTransactionOnSingleDb(params: {
                 if (!linkedSnap.exists() || linkedStatus === "cancelled") {
                   chosenSlot = slotCand;
                   chosenLockRef = lockRef;
-                  slotWasBumped = i > 0;
+                  slotWasBumped = idx > 0;
+                  foundFreeSlot = true;
+                  return true;
+                }
+              }
+              return false;
+            };
+
+            // Fast check for slot[0] (already prefetched in Batch 1)
+            if (firstLockRef && firstLockSnap) {
+              await checkLockEntry(slotCandidates[0], firstLockRef, firstLockSnap, 0);
+            }
+
+            if (!foundFreeSlot && !autoBumpSlot) {
+              const err: any = new Error(`Slot ${slotCandidates[0]} was just booked by another agent.`);
+              err.code = "SLOT_ALREADY_BOOKED";
+              throw err;
+            }
+
+            // Batch-read remaining slot_locks in parallel chunks of 10 so busy facilities (40+ booked slots) finish in ~300ms
+            const CHUNK_SIZE = 10;
+            for (let start = 1; start < slotCandidates.length && !foundFreeSlot; start += CHUNK_SIZE) {
+              const chunk = slotCandidates.slice(start, start + CHUNK_SIZE);
+              const lockRefs = chunk.map((slotCand) =>
+                doc(targetDb, "slot_locks", buildSlotLockId(facilityName, requestedDate, slotCand))
+              );
+              const lockSnaps = await Promise.all(lockRefs.map((ref) => transaction.get(ref)));
+
+              // First pass: check free or cancelled locks without extra reads
+              for (let j = 0; j < chunk.length; j++) {
+                const snap = lockSnaps[j];
+                if (!snap.exists() || snap.data()?.status === "cancelled") {
+                  chosenSlot = chunk[j];
+                  chosenLockRef = lockRefs[j];
+                  slotWasBumped = true;
                   foundFreeSlot = true;
                   break;
                 }
-              } else if (lockData.status === "cancelled") {
-                chosenSlot = slotCand;
-                chosenLockRef = lockRef;
-                slotWasBumped = i > 0;
-                foundFreeSlot = true;
-                break;
               }
+              if (foundFreeSlot) break;
 
-              if (!autoBumpSlot) {
-                const err: any = new Error(`Slot ${slotCand} was just booked by another agent.`);
-                err.code = "SLOT_ALREADY_BOOKED";
-                throw err;
+              // Second pass: batch-check linked appointments for this chunk in parallel
+              const linkedIndices: number[] = [];
+              const linkedRefs: any[] = [];
+              for (let j = 0; j < chunk.length; j++) {
+                const lData = lockSnaps[j].data() || {};
+                const linkedToken = String(lData.tokenNo || lData.docId || "").trim();
+                if (linkedToken) {
+                  linkedIndices.push(j);
+                  linkedRefs.push(doc(targetDb, "dispensary_appointments", linkedToken));
+                }
+              }
+              if (linkedRefs.length > 0) {
+                const linkedSnaps = await Promise.all(linkedRefs.map((r) => transaction.get(r)));
+                for (let k = 0; k < linkedSnaps.length; k++) {
+                  const lSnap: any = linkedSnaps[k];
+                  const lStatus = String(lSnap.data()?.status || "").toLowerCase();
+                  if (!lSnap.exists() || lStatus === "cancelled") {
+                    const j = linkedIndices[k];
+                    chosenSlot = chunk[j];
+                    chosenLockRef = lockRefs[j];
+                    slotWasBumped = true;
+                    foundFreeSlot = true;
+                    break;
+                  }
+                }
               }
             }
 
