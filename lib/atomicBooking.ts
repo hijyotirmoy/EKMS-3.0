@@ -96,6 +96,37 @@ export function buildSlotLockId(facilityName: string, dateStr: string, timeSlot:
   return `${cleanFac || "fac"}__${cleanDate}__${startPart || "slot"}`;
 }
 
+/**
+ * Normalize a facility name + date + patient identifier (10-digit phone, IP number, or caseRef)
+ * into a deterministic Firestore doc ID for `patient_booking_locks`.
+ * Prevents a single patient/case from getting booked twice into two different slots at the same time.
+ */
+export function buildPatientBookingLockId(
+  facilityName: string,
+  dateStr: string,
+  patientIdentifier?: string
+): string {
+  const cleanId = String(patientIdentifier || "").trim();
+  if (!cleanId || cleanId === "N/A" || cleanId === "0") return "";
+  const digits = cleanId.replace(/\D/g, "");
+  const patientKey =
+    digits.length >= 10
+      ? digits.slice(-10)
+      : cleanId.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!patientKey || patientKey.length < 4) return "";
+
+  const cleanFac = String(facilityName || "dispensary")
+    .toLowerCase()
+    .replace(/\besis\b/g, "")
+    .replace(/\besic\b/g, "")
+    .replace(/\bdispensary\b/g, "")
+    .replace(/[^a-z0-9]/g, "");
+  const cleanDate = String(dateStr || "").replace(/[^0-9-]/g, "");
+  if (!cleanDate) return "";
+
+  return `${cleanFac || "fac"}__${cleanDate}__${patientKey}`;
+}
+
 export interface AtomicBookingParams {
   db: any;
   fallbackDbs?: any[];
@@ -107,6 +138,7 @@ export interface AtomicBookingParams {
   minFloorSeq?: number;
   autoBumpSlot?: boolean;
   skipSlotLock?: boolean;
+  patientLockKey?: string;
   buildRecord: (resolved: {
     tokenNo: string;
     docId: string;
@@ -139,6 +171,7 @@ async function runAtomicTransactionOnSingleDb(params: {
   slotCandidates: string[];
   autoBumpSlot: boolean;
   skipSlotLock: boolean;
+  patientLockKey?: string;
   maxSdkAttempts: number;
   buildRecord: AtomicBookingParams["buildRecord"];
 }): Promise<AtomicBookingResult & { shouldFailover?: boolean }> {
@@ -153,6 +186,7 @@ async function runAtomicTransactionOnSingleDb(params: {
     slotCandidates,
     autoBumpSlot,
     skipSlotLock,
+    patientLockKey,
     maxSdkAttempts,
     buildRecord,
   } = params;
@@ -199,7 +233,7 @@ async function runAtomicTransactionOnSingleDb(params: {
     };
   }
 
-  const maxOuterRetries = 6;
+  const maxOuterRetries = 12;
   for (let attempt = 0; attempt < maxOuterRetries; attempt++) {
     try {
       const txResult = await runTransaction(
@@ -217,6 +251,9 @@ async function runAtomicTransactionOnSingleDb(params: {
           const firstLockRef = useLocks
             ? doc(targetDb, "slot_locks", buildSlotLockId(facilityName, requestedDate, slotCandidates[0]))
             : null;
+          const patientLockRef = patientLockKey
+            ? doc(targetDb, "patient_booking_locks", patientLockKey)
+            : null;
 
           const readPromises: Promise<any>[] = [transaction.get(counterRef)];
           if (specDocId) {
@@ -225,12 +262,37 @@ async function runAtomicTransactionOnSingleDb(params: {
           if (firstLockRef) {
             readPromises.push(transaction.get(firstLockRef));
           }
+          if (patientLockRef) {
+            readPromises.push(transaction.get(patientLockRef));
+          }
 
           const snaps = await Promise.all(readPromises);
           let cursor = 0;
           const counterSnap = snaps[cursor++];
           const specApptSnap = specDocId ? snaps[cursor++] : null;
           const firstLockSnap = firstLockRef ? snaps[cursor++] : null;
+          const patientLockSnap = patientLockRef ? snaps[cursor++] : null;
+
+          // 0. Prevent duplicate booking for the exact same patient + facility + date
+          if (patientLockSnap && patientLockSnap.exists()) {
+            const pLock = patientLockSnap.data() || {};
+            if (pLock.status !== "cancelled") {
+              const existingTok = String(pLock.tokenNo || pLock.docId || "").trim();
+              if (existingTok) {
+                const existingApptSnap = await transaction.get(doc(targetDb, "dispensary_appointments", existingTok));
+                const existingStatus = String(existingApptSnap.data()?.status || "").toLowerCase();
+                if (existingApptSnap.exists() && existingStatus !== "cancelled") {
+                  const err: any = new Error(
+                    `Patient already has an active appointment (${existingTok} at ${pLock.timeSlot || existingApptSnap.data()?.timeSlot || ""}).`
+                  );
+                  err.code = "DUPLICATE_PATIENT_BOOKING";
+                  err.existingTokenNo = existingTok;
+                  err.existingSlot = pLock.timeSlot || existingApptSnap.data()?.timeSlot || "";
+                  throw err;
+                }
+              }
+            }
+          }
 
           // 1A. Resolve exact unused token sequence
           let counterLast = 0;
@@ -324,7 +386,7 @@ async function runAtomicTransactionOnSingleDb(params: {
                   foundFreeSlot = true;
                   break;
                 }
-              } else {
+              } else if (lockData.status === "cancelled") {
                 chosenSlot = slotCand;
                 chosenLockRef = lockRef;
                 slotWasBumped = i > 0;
@@ -377,6 +439,18 @@ async function runAtomicTransactionOnSingleDb(params: {
             });
           }
 
+          if (patientLockRef) {
+            transaction.set(patientLockRef, {
+              tokenNo: candidateToken,
+              docId: candidateDocId,
+              date: requestedDate,
+              timeSlot: chosenSlot,
+              facilityName,
+              status: "active",
+              updatedAt: Date.now(),
+            });
+          }
+
           transaction.set(finalApptRef, finalPayload, { merge: false });
 
           return {
@@ -397,13 +471,17 @@ async function runAtomicTransactionOnSingleDb(params: {
         ...txResult,
       };
     } catch (err: any) {
-      if (err?.code === "SLOT_ALREADY_BOOKED" || err?.code === "NO_SLOTS_AVAILABLE") {
+      if (
+        err?.code === "SLOT_ALREADY_BOOKED" ||
+        err?.code === "NO_SLOTS_AVAILABLE" ||
+        err?.code === "DUPLICATE_PATIENT_BOOKING"
+      ) {
         return {
           committed: false,
-          tokenNo: "",
-          docId: "",
+          tokenNo: err?.existingTokenNo || "",
+          docId: err?.existingTokenNo || "",
           seq: 0,
-          timeSlot: requestedSlot,
+          timeSlot: err?.existingSlot || requestedSlot,
           slotWasBumped: false,
           errorCode: err.code,
           errorMessage: err.message,
@@ -448,7 +526,7 @@ async function runAtomicTransactionOnSingleDb(params: {
         /aborted|contention|retry/i.test(err?.message || "");
 
       if (isTransientContention && attempt < maxOuterRetries - 1) {
-        await new Promise((r) => setTimeout(r, 40 + Math.floor(Math.random() * 80)));
+        await new Promise((r) => setTimeout(r, 50 + attempt * 40 + Math.floor(Math.random() * 120)));
         continue;
       }
 
@@ -500,6 +578,7 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
     minFloorSeq = 0,
     autoBumpSlot = true,
     skipSlotLock = false,
+    patientLockKey,
     buildRecord,
   } = params;
 
@@ -564,6 +643,7 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
       slotCandidates,
       autoBumpSlot,
       skipSlotLock,
+      patientLockKey,
       // Use maxAttempts: 1 so SDK never loops 5x with backoff on 429/quota errors
       maxSdkAttempts: 1,
       buildRecord,
@@ -583,8 +663,13 @@ export async function commitAtomicAppointment(params: AtomicBookingParams): Prom
           updatedAt: Date.now(),
         };
         candidateDbs.forEach((otherDb) => {
+          const otherKey = getDbProjectKey(otherDb);
+          if (otherKey === "ekms-app" || otherKey === "triage-cases-settings") return;
           if (otherDb && otherDb !== targetDb && !isDbQuotaExhausted(otherDb)) {
             setDoc(doc(otherDb, "slot_locks", lockId), lockPayload, { merge: true }).catch(() => {});
+            if (patientLockKey) {
+              setDoc(doc(otherDb, "patient_booking_locks", patientLockKey), lockPayload, { merge: true }).catch(() => {});
+            }
           }
         });
       }
@@ -711,8 +796,9 @@ export async function atomicReleaseSlotLock(params: {
   facilityName?: string;
   dateStr?: string;
   timeSlot?: string;
+  patientLockKey?: string;
 }): Promise<void> {
-  const { dbs, facilityName, dateStr, timeSlot } = params;
+  const { dbs, facilityName, dateStr, timeSlot, patientLockKey } = params;
   if (!facilityName || !dateStr || !timeSlot) return;
   const lockId = buildSlotLockId(facilityName, dateStr, timeSlot);
   const seen = new Set<string>();
@@ -731,6 +817,9 @@ export async function atomicReleaseSlotLock(params: {
           targetDb,
           async (tx) => {
             tx.set(doc(targetDb, "slot_locks", lockId), { status: "cancelled", updatedAt: Date.now() }, { merge: true });
+            if (patientLockKey) {
+              tx.set(doc(targetDb, "patient_booking_locks", patientLockKey), { status: "cancelled", updatedAt: Date.now() }, { merge: true });
+            }
           },
           { maxAttempts: 1 }
         ).catch((e: any) => {

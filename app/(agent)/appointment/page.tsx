@@ -53,7 +53,7 @@ import {
 import { toast } from "sonner";
 import { logSystemActivity } from "@/lib/activityLogger";
 import { getBookingDb, getOldBookingDb, getFirestoreDb, getSecondaryBookingDb, setBookingFailoverActive } from "@/lib/firebase";
-import { commitAtomicAppointment, atomicRescheduleSlotLock, atomicReleaseSlotLock, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
+import { commitAtomicAppointment, atomicRescheduleSlotLock, atomicReleaseSlotLock, buildPatientBookingLockId, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
 import { collection, onSnapshot, query, orderBy, limit, doc, setDoc, deleteDoc, getDoc, getDocs, runTransaction, where } from "firebase/firestore";
 import {
   isSlotInPast,
@@ -1780,6 +1780,11 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
           facilityName: cancelModal.app.dispensaryName || cancelModal.app.facilityName,
           dateStr: cancelModal.app.date,
           timeSlot: cancelModal.app.timeSlot,
+          patientLockKey: buildPatientBookingLockId(
+            cancelModal.app.dispensaryName || cancelModal.app.facilityName,
+            cancelModal.app.date,
+            cancelModal.app.phone || cancelModal.app.patientPhone || cancelModal.app.ipNumber || cancelModal.app.caseRef
+          ),
         }).catch(() => {}),
       ];
 
@@ -2447,7 +2452,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
       if (bDb || oldDb) {
         const atomicRes = await commitAtomicAppointment({
           db: bDb || oldDb,
-          fallbackDbs: [oldDb, tDb, sDb].filter(Boolean),
+          fallbackDbs: [oldDb].filter(Boolean),
           prefix: "ESI",
           suffix,
           requestedDate: targetDate,
@@ -2455,8 +2460,22 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
           facilityName: manualBookingModal.dispensaryName,
           minFloorSeq: maxLocalSeq,
           autoBumpSlot: true,
+          patientLockKey: buildPatientBookingLockId(
+            manualBookingModal.dispensaryName,
+            targetDate,
+            manualBookingModal.phone.trim() || manualBookingModal.ipNumber.trim()
+          ),
           buildRecord: buildManualPayload,
         });
+
+        if (atomicRes.errorCode === "DUPLICATE_PATIENT_BOOKING") {
+          setActionLoading(false);
+          toast.error(
+            atomicRes.errorMessage ||
+              `Patient already has an active appointment (${atomicRes.tokenNo} at ${atomicRes.timeSlot}).`
+          );
+          return;
+        }
 
         if (atomicRes.errorCode === "NO_SLOTS_AVAILABLE") {
           setActionLoading(false);
@@ -2483,11 +2502,12 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
         payload = buildManualPayload({ tokenNo: unifiedToken, docId: appointmentDocId, timeSlot: targetSlot });
       }
 
-      // 1. Direct write to primary bDb only if not already committed there and not quota-exhausted
+      // 1. Direct write to primary bDb only if not already committed there
       const bKey = getDbProjectKey(bDb);
-      if (bDb && !isDbQuotaExhausted(bDb) && (!alreadyCommittedToPrimary || (committedDbProject && bKey !== committedDbProject))) {
+      if (bDb && (!alreadyCommittedToPrimary || (committedDbProject && bKey !== committedDbProject))) {
         try {
           await setDoc(doc(bDb, "dispensary_appointments", appointmentDocId), payload, { merge: true });
+          alreadyCommittedToPrimary = true;
         } catch (bErr: any) {
           if (isQuotaOrRateLimitError(bErr)) markDbQuotaExhausted(bDb);
           else console.warn("Direct bookingDb save notice:", bErr);

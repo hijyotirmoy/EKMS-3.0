@@ -41,7 +41,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { getFirestoreDb, getBookingDb, getOldBookingDb, getSecondaryBookingDb, getCasesSettingsDb, setBookingFailoverActive, auth } from "@/lib/firebase";
-import { commitAtomicAppointment, atomicRescheduleSlotLock, atomicReleaseSlotLock, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
+import { commitAtomicAppointment, atomicRescheduleSlotLock, atomicReleaseSlotLock, buildPatientBookingLockId, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
 import { doc, setDoc, getDoc, getDocs, where, collection, onSnapshot, query, orderBy, limit as firestoreLimit, runTransaction } from "firebase/firestore";
 import {
   isSlotInPast,
@@ -2848,9 +2848,14 @@ ${historySection}`;
       const bDbPrimary = getBookingDb();
       const oldDbPrimary = getOldBookingDb();
       const isModifyingExisting = Boolean(bookedAppointment?.tokenNo);
+      const patientLockKey = buildPatientBookingLockId(
+        resolvedFacilityName,
+        apptDate,
+        newBooking.patientPhone || resolvedIpNumber || primaryTarget || caseRef
+      );
       if (isModifyingExisting) {
         const lockRes = await atomicRescheduleSlotLock({
-          dbs: [bDbPrimary, oldDbPrimary, getFirestoreDb()].filter(Boolean),
+          dbs: [bDbPrimary, oldDbPrimary].filter(Boolean),
           oldFacilityName: bookedAppointment.dispensaryName || bookedAppointment.facilityName || resolvedFacilityName,
           oldDate: bookedAppointment.appointmentDate || bookedAppointment.date || apptDate,
           oldSlot: bookedAppointment.timeSlot,
@@ -2876,7 +2881,7 @@ ${historySection}`;
       } else if (bDbPrimary || oldDbPrimary) {
         const atomicRes = await commitAtomicAppointment({
           db: bDbPrimary || oldDbPrimary,
-          fallbackDbs: [oldDbPrimary, getFirestoreDb(), getSecondaryBookingDb()].filter(Boolean),
+          fallbackDbs: [oldDbPrimary].filter(Boolean),
           prefix,
           suffix,
           requestedDate: apptDate,
@@ -2884,8 +2889,19 @@ ${historySection}`;
           facilityName: resolvedFacilityName,
           minFloorSeq: maxKnownSeq,
           autoBumpSlot: true,
+          patientLockKey,
           buildRecord: buildAppointmentRecord,
         });
+
+        if (atomicRes.errorCode === "DUPLICATE_PATIENT_BOOKING") {
+          toast.error(
+            atomicRes.errorMessage ||
+              `Patient already has an active appointment (${atomicRes.tokenNo} at ${atomicRes.timeSlot}).`
+          );
+          setIsBookingSubmitting(false);
+          bookingLockRef.current = false;
+          return;
+        }
 
         if (atomicRes.errorCode === "NO_SLOTS_AVAILABLE") {
           toast.error(atomicRes.errorMessage || `All slots at ${resolvedFacilityName} for ${apptDate} are full.`);
@@ -3084,7 +3100,25 @@ ${historySection}`;
         setSentStatus(alignedStatus);
       }
       setShowTokenSuccess(true);
-      setIsBookingSubmitting(false);
+
+      // Guarantee primary triage-booking DB has the appointment BEFORE syncing to Google Sheet
+      try {
+        const bDbEnsure = getBookingDb();
+        const bKeyEnsure = getDbProjectKey(bDbEnsure);
+        if (bDbEnsure && (!alreadyCommittedToPrimary || (committedDbProject && bKeyEnsure !== committedDbProject))) {
+          await setDoc(doc(bDbEnsure, "dispensary_appointments", appointmentDocId), appointmentRecord, { merge: true });
+          alreadyCommittedToPrimary = true;
+          committedDbProject = bKeyEnsure;
+        }
+      } catch (ensureErr) {
+        console.warn("Primary booking DB sync notice:", ensureErr?.message);
+        if (!alreadyCommittedToPrimary) {
+          toast.error("Booking could not be saved to Appointments database. Please try again.");
+          setIsBookingSubmitting(false);
+          bookingLockRef.current = false;
+          return;
+        }
+      }
 
       try {
         localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(newBooking));
@@ -3307,10 +3341,15 @@ ${historySection}`;
         }
 
         await atomicReleaseSlotLock({
-          dbs: [bDb, oldDb, getFirestoreDb()].filter(Boolean),
+          dbs: [bDb, oldDb].filter(Boolean),
           facilityName: bookedAppointment?.dispensaryName || bookedAppointment?.facilityName,
           dateStr: bookedAppointment?.appointmentDate || bookedAppointment?.date,
           timeSlot: bookedAppointment?.timeSlot,
+          patientLockKey: buildPatientBookingLockId(
+            bookedAppointment?.dispensaryName || bookedAppointment?.facilityName,
+            bookedAppointment?.appointmentDate || bookedAppointment?.date,
+            bookedAppointment?.patientPhone || bookedAppointment?.phone || bookedAppointment?.ipNumber || bookedAppointment?.caseRef || caseRef
+          ),
         }).catch(() => {});
 
         const tDb = getFirestoreDb();
