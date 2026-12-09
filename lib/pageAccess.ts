@@ -167,6 +167,13 @@ export const ALL_ADMIN_PAGES: AppPageDef[] = [
     iconName: "History",
   },
   {
+    path: "/admin/sms-status",
+    label: "SMS Status",
+    category: "Admin",
+    description: "Booked appointments SMS delivery receipts and status",
+    iconName: "MessageSquare",
+  },
+  {
     path: "/admin/appointment",
     label: "Manage Appointment",
     category: "Admin",
@@ -300,6 +307,7 @@ export const isPageRestricted = (
       "/dispensary/reception",
       "/dispensary/doctor",
       "/dispensary/pharmacy",
+      "/admin/cases",
       "/profile",
       "/reports",
       myDeskPath,

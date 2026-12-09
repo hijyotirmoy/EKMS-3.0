@@ -8,6 +8,7 @@ import { usePopup } from "@/context/PopupContext";
 import {
   logUserActivity,
   SystemLogDoc,
+  CATEGORY_LOG_COLLECTIONS,
   getTodayDateString,
   deleteSystemAuditLog,
   deleteBulkSystemAuditLogs,
@@ -421,17 +422,25 @@ export default function AdminSettingsPage() {
       }
     };
 
-    // A. Listen to userActivityLogs collection in logsDb (Fetch up to 1000 newest logs)
+    // A. Listen to existing userActivityLogs + new category-specific collections in logsDb
+    const collectionLists = new Map<string, SystemLogDoc[]>();
+    const rebuildCombinedSysLogs = () => {
+      const merged: SystemLogDoc[] = [];
+      collectionLists.forEach((arr) => merged.push(...arr));
+      sysLogsFromDb = merged;
+      syncLogs();
+    };
+
     const unsubSysLogs = onSnapshot(
       query(collection(logsDb, "userActivityLogs"), orderBy("timestamp", "desc"), limit(1000)),
       (snap) => {
         const list: SystemLogDoc[] = [];
         snap.forEach((dDoc) => {
           const raw = dDoc.data() as SystemLogDoc;
+          if ((raw as any).type === "sms_receipt") return;
           const logId = dDoc.id;
           const { email, userName } = resolveLogUserDetails(logId, raw.email, raw.userName);
 
-          // If local resolution fixed unknown values, push fix to logsDb asynchronously
           if (raw.userName === "User" && userName !== "User") {
             setDoc(doc(logsDb, "userActivityLogs", logId), { email, userName }, { merge: true }).catch(() => {});
           }
@@ -443,10 +452,33 @@ export default function AdminSettingsPage() {
             userName,
           });
         });
-        sysLogsFromDb = list;
-        syncLogs();
+        collectionLists.set("userActivityLogs", list);
+        rebuildCombinedSysLogs();
       },
       (err) => console.warn("userActivityLogs notice:", err)
+    );
+
+    const categoryUnsubs = CATEGORY_LOG_COLLECTIONS.map((colName) =>
+      onSnapshot(
+        query(collection(logsDb, colName), orderBy("timestamp", "desc"), limit(500)),
+        (snap) => {
+          const list: SystemLogDoc[] = [];
+          snap.forEach((dDoc) => {
+            const raw = dDoc.data() as SystemLogDoc;
+            const logId = dDoc.id;
+            const { email, userName } = resolveLogUserDetails(logId, raw.email, raw.userName);
+            list.push({
+              ...raw,
+              id: logId,
+              email,
+              userName,
+            });
+          });
+          collectionLists.set(colName, list);
+          rebuildCombinedSysLogs();
+        },
+        () => {}
+      )
     );
 
     // B. Fallback: Listen to daily_activity collection timelineEvents in logsDb
@@ -485,6 +517,9 @@ export default function AdminSettingsPage() {
 
     return () => {
       try { unsubSysLogs(); } catch (e) {}
+      categoryUnsubs.forEach((u) => {
+        try { u(); } catch (e) {}
+      });
       try { unsubDailyLogs(); } catch (e) {}
     };
   }, [activeTab]);

@@ -48,6 +48,25 @@ export interface SystemLogDoc {
   extraData?: Record<string, any>;
 }
 
+export const CATEGORY_LOG_COLLECTIONS = [
+  "appointment_logs",
+  "triage_logs",
+  "auth_logs",
+  "settings_logs",
+  "report_logs",
+  "general_logs",
+] as const;
+
+export function getLogCollectionForType(type?: string): (typeof CATEGORY_LOG_COLLECTIONS)[number] {
+  const t = String(type || "general").toLowerCase();
+  if (t === "appointment" || t === "booking") return "appointment_logs";
+  if (t === "triage") return "triage_logs";
+  if (t === "auth") return "auth_logs";
+  if (t === "settings" || t === "facility") return "settings_logs";
+  if (t === "report" || t === "doubt" || t === "feedback") return "report_logs";
+  return "general_logs";
+}
+
 // In-memory deduplication cache to prevent duplicate activity logging (e.g. React Strict Mode or duplicate triggers)
 const recentLogMap = new Map<string, number>();
 
@@ -147,24 +166,31 @@ export async function logUserActivity(
 
   await updateDailyActivityInDb(logsDb);
 
-  // 2. Write individual log doc into userActivityLogs collection in logsDb (for System Logs tab)
+  // 2. Write new log doc into its category-specific collection in logsDb (leaving existing userActivityLogs intact)
+  const targetCollection = getLogCollectionForType(payloadEvent.type);
+  const userName = cleanEmail.split("@")[0].replace(/[._]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  const logDocId = doc(collection(logsDb, targetCollection)).id;
+  const logPayload = {
+    id: logDocId,
+    email: cleanEmail,
+    userName,
+    desc: event.desc,
+    type: payloadEvent.type,
+    color: payloadEvent.color,
+    icon: payloadEvent.icon,
+    timestamp: now,
+    date: today,
+    extraData: event.extraData || {},
+  };
   try {
-    const sysLogRef = doc(collection(logsDb, "userActivityLogs"));
-    const userName = cleanEmail.split("@")[0].replace(/[._]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-    await setDoc(sysLogRef, {
-      id: sysLogRef.id,
-      email: cleanEmail,
-      userName,
-      desc: event.desc,
-      type: payloadEvent.type,
-      color: payloadEvent.color,
-      icon: payloadEvent.icon,
-      timestamp: now,
-      date: today,
-      extraData: event.extraData || {},
-    });
+    await setDoc(doc(logsDb, targetCollection, logDocId), logPayload);
   } catch (e) {
-    console.warn("Write to userActivityLogs notice:", e);
+    // Fallback to userActivityLogs if category collection rule is not yet published in ekms-logs
+    try {
+      await setDoc(doc(logsDb, "userActivityLogs", logDocId), logPayload);
+    } catch (fallbackErr) {
+      console.warn("Write to activity log notice:", fallbackErr);
+    }
   }
 
   // Update last active in users collection (Throttled to once every 10 mins per session to save writes)
@@ -341,9 +367,11 @@ export async function deleteSystemAuditLog(logId: string): Promise<void> {
       window.dispatchEvent(new CustomEvent("ekms_system_log_deleted", { detail: { logId: strId } }));
     }
 
-    try {
-      await deleteDoc(doc(logsDb, "userActivityLogs", strId));
-    } catch (_) {}
+    await Promise.allSettled(
+      ["userActivityLogs", ...CATEGORY_LOG_COLLECTIONS].map((colName) =>
+        deleteDoc(doc(logsDb, colName, strId)).catch(() => {})
+      )
+    );
   } catch (e) {
     console.warn("deleteSystemAuditLog error:", e);
   }
@@ -374,9 +402,13 @@ export async function deleteBulkSystemAuditLogs(logIds: string[] = []): Promise<
       window.dispatchEvent(new CustomEvent("ekms_system_log_deleted", { detail: { logIds } }));
     }
 
-    // Delete in logsDb
+    // Delete across userActivityLogs and category collections in logsDb
     await Promise.allSettled(
-      logIds.map((id) => deleteDoc(doc(logsDb, "userActivityLogs", String(id))))
+      logIds.flatMap((id) =>
+        ["userActivityLogs", ...CATEGORY_LOG_COLLECTIONS].map((colName) =>
+          deleteDoc(doc(logsDb, colName, String(id))).catch(() => {})
+        )
+      )
     );
   } catch (e) {
     console.warn("deleteBulkSystemAuditLogs error:", e);
@@ -396,7 +428,11 @@ export async function clearAllSystemAuditLogs(currentLogIds: string[] = []): Pro
     }
 
     await Promise.allSettled(
-      currentLogIds.map((id) => deleteDoc(doc(logsDb, "userActivityLogs", String(id))))
+      currentLogIds.flatMap((id) =>
+        ["userActivityLogs", ...CATEGORY_LOG_COLLECTIONS].map((colName) =>
+          deleteDoc(doc(logsDb, colName, String(id))).catch(() => {})
+        )
+      )
     );
   } catch (e) {
     console.warn("clearAllSystemAuditLogs error:", e);

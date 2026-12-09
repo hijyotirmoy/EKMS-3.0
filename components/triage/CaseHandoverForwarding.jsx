@@ -3146,12 +3146,43 @@ ${historySection}`;
 
       toast.success(
         sendSmsNotification
-          ? `OPD Appointment booked! Reference No: ${unifiedReferenceNo} generated and SMS dispatched to +91 ${newBooking.patientPhone}.`
+          ? `OPD Appointment booked! Reference No: ${unifiedReferenceNo} generated. Sending SMS to +91 ${newBooking.patientPhone}...`
           : `OPD Appointment booked! Reference No: ${unifiedReferenceNo} generated successfully.`
       );
 
       // Fast non-blocking parallel background sync to all healthy DBs
       const syncTasks = [];
+      if (sendSmsNotification && newBooking.patientPhone) {
+        syncTasks.push(
+          fetch("/api/sms/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              phone: newBooking.patientPhone,
+              patientName: newBooking.patientName,
+              tokenNo: unifiedReferenceNo,
+              dispensary: resolvedFacilityName,
+              date: apptDate,
+              timeSlot: activeSlotToBook,
+              sentBy: activeAgentName,
+              sentByEmail: candidateEmail,
+              latitude: selectedFacility?.latitude ?? selectedFacility?.lat ?? null,
+              longitude: selectedFacility?.longitude ?? selectedFacility?.lng ?? null,
+            }),
+          })
+            .then(async (r) => {
+              const data = await r.json().catch(() => ({}));
+              if (!r.ok || !data?.success) {
+                toast.warning(data?.error || "Appointment booked, but SMS dispatch failed.");
+              } else {
+                toast.success(`SMS confirmation sent to +91 ${newBooking.patientPhone}.`);
+              }
+            })
+            .catch(() => {
+              toast.warning("Appointment booked, but SMS service could not be reached.");
+            })
+        );
+      }
       try {
         const bDb = getBookingDb();
         const bKey = getDbProjectKey(bDb);
@@ -5202,75 +5233,6 @@ ${historySection}`;
                       </div>
                     </div>
 
-                    {/* Compact Reason for Visit & Agent Notes (2-column on wide screens) */}
-                    {(() => {
-                      const isNonClinView = Boolean(
-                        isNonClinical ||
-                        apptType === "Non-Clinical Visit" ||
-                        apptDepartment === "Non-Clinical Visit"
-                      );
-                      return (
-                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start pt-1">
-                          <div className="md:col-span-7 space-y-1">
-                            <div className="flex items-center gap-2">
-                              <label className="text-[10.5px] font-bold text-foreground uppercase tracking-wider flex items-center gap-1">
-                                {isNonClinView ? (
-                                  <>
-                                    <FileText className="h-3.5 w-3.5 text-indigo-600" />
-                                    <span>Reason (Non-Clinical)</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Activity className="h-3.5 w-3.5 text-orange-600" />
-                                    <span>Chief Clinical Reason</span>
-                                  </>
-                                )}
-                              </label>
-                              <span className="text-[9.5px] font-semibold px-1.5 py-0.2 rounded bg-secondary text-muted-foreground border border-border/60">
-                                {isNonClinView ? "Non-Clinical" : "AI Triage Verified"}
-                              </span>
-                            </div>
-
-                            {isNonClinView ? (
-                              <div className="text-xs space-y-0.5 text-foreground bg-secondary/20 rounded-lg px-2.5 py-1.5 border border-border/60">
-                                <div><strong>{enquiryType}:</strong> {chiefIssue}</div>
-                                {remarks && <div className="text-[11px] text-muted-foreground">{remarks}</div>}
-                              </div>
-                            ) : (
-                              <div className="text-xs text-foreground bg-secondary/20 rounded-lg px-2.5 py-1.5 border border-border/60 space-y-0.5">
-                                <p className="font-semibold leading-snug">
-                                  {extractedDetails.primaryComplaint ||
-                                    extractedDetails.firstReason ||
-                                    t?.primary_complaint ||
-                                    t?.chief_complaint ||
-                                    callerIntake?.symptom_notes ||
-                                    "Acute clinical symptoms requiring physician consultation"}
-                                </p>
-                                {!extractedDetails.isCertificateOnly && extractedDetails.redFlags && extractedDetails.redFlags.length > 0 && (
-                                  <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
-                                    Red Flags: {extractedDetails.redFlags.map((flag) => (typeof flag === "string" ? flag : flag.label || flag.name || String(flag))).join(", ")}
-                                  </p>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="md:col-span-5 space-y-1">
-                            <label className="block text-[10.5px] font-bold text-foreground uppercase tracking-wider">
-                              Agent Visit Notes (Optional)
-                            </label>
-                            <textarea
-                              rows={2}
-                              value={apptNotes}
-                              onChange={(e) => setApptNotes(e.target.value)}
-                              placeholder="Notes or instructions for the Medical Officer..."
-                              className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-orange-500 transition resize-none leading-snug"
-                            />
-                          </div>
-                        </div>
-                      );
-                    })()}
-
                     {/* Compact Checkboxes Row */}
                     <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 pt-1 border-t border-border/60">
                       <label className="flex items-center gap-2 cursor-pointer text-[11px] font-medium text-foreground select-none">
@@ -5280,7 +5242,7 @@ ${historySection}`;
                           onChange={(e) => setSendSmsNotification(e.target.checked)}
                           className="rounded border-border text-orange-600 focus:ring-orange-500 h-3.5 w-3.5"
                         />
-                        <span>Send SMS Token Confirmation &amp; Map link</span>
+                        <span>Send Confirmation Token SMS</span>
                       </label>
                       <label className="flex items-center gap-2 cursor-pointer text-[11px] font-medium text-foreground select-none">
                         <input

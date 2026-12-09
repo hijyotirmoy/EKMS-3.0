@@ -41,6 +41,7 @@ import {
   HeartPulse,
   History,
   Link2,
+  MessageSquare,
   Type as TIcon,
 } from "lucide-react";
 import { isPageRestricted } from "@/lib/pageAccess";
@@ -382,6 +383,8 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
     { href: "/dispensary/reception", label: "Reception Desk", icon: UserCheck, color: "text-blue-600", badge: receptionQueueCount },
     { href: "/dispensary/doctor", label: "Doctor Desk", icon: Stethoscope, color: "text-teal-600", badge: doctorQueueCount },
     { href: "/dispensary/pharmacy", label: "Pharmacy Desk", icon: Pill, color: "text-amber-500", badge: pharmacyQueueCount },
+    { href: "/admin/cases", label: "Case History", icon: History, color: "text-indigo-600" },
+    { href: "/admin/sms-status", label: "SMS Status", icon: MessageSquare, color: "text-emerald-600", adminOnly: true },
   ];
 
   const adminLinks = [
@@ -395,7 +398,6 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
     { href: "/admin/qa", label: "Manage Q&A", icon: Edit, color: "text-cyan-500" },
     { href: "/admin/files", label: "Manage Files", icon: Folder, color: "text-rose-600" },
     { href: "/admin/facilities", label: "Manage Facilities", icon: Building2, color: "text-emerald-600" },
-    { href: "/admin/cases", label: "Case History", icon: History, color: "text-indigo-600" },
     {
       href: "/admin/missing-content",
       label: "Missing Content",

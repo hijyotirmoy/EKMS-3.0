@@ -25,7 +25,10 @@ export default function AdminCasesPage() {
       displayName: userProfile?.name || user?.displayName || rawName,
       name: userProfile?.name || user?.displayName || rawName,
       role: userProfile?.role || "Admin",
-      isAdmin: true,
+      isAdmin: Boolean(
+        userProfile?.role?.toLowerCase().includes("admin") ||
+        userProfile?.role?.toLowerCase().includes("master")
+      ),
       isMasterAdmin: Boolean(userProfile?.role?.toLowerCase().includes("master")),
     };
   }, [user, userProfile]);
