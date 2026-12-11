@@ -743,6 +743,7 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
       city: form.city ? String(form.city).trim() : null,
       ekms_ai_context: activeContext,
       source_app: "console",
+      is_test_account: Boolean(currentAgent?.isTestAccount),
     };
     Object.keys(payload).forEach((k) => payload[k] === "" && delete payload[k]);
     let triageData = null;
@@ -823,8 +824,10 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
       broadcastEvent("NEW_CASE", caseRecord);
       broadcastEvent("SYNC_STATS_TOTAL", { total: newStats.total });
 
-      // Immediately record triage assessment to Google Sheet as "Call Only"
-      recordTriageCaseToSheet(caseRecord, activeAgentName || currentAgent).catch(() => {});
+      // Immediately record triage assessment to Google Sheet as "Call Only" (skip for Test/Sandbox accounts)
+      if (!currentAgent?.isTestAccount) {
+        recordTriageCaseToSheet(caseRecord, activeAgentName || currentAgent).catch(() => {});
+      }
 
       logSystemActivity({
         user: {
@@ -1088,7 +1091,7 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
               className={inputCls}
               value={form.district || ""}
               onChange={set("district")}
-              placeholder="Extracted from Dhwani CRM (e.g. Kamrup Metro)"
+              placeholder="e.g. Kamrup"
             />
           </Field>
           <Field label="Pincode">

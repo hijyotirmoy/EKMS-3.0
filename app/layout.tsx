@@ -66,7 +66,6 @@ export default function RootLayout({
                     '/onboarding': 'Onboarding',
                     '/quiz': 'Quizzes',
                     '/quizzes': 'Quizzes',
-                    '/data': 'Data',
                     '/team': 'Team',
                     '/profile': 'Profile',
                     '/reports': 'Reports',

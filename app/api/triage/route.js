@@ -469,7 +469,7 @@ export async function POST(request) {
       triage.severity_score = evaluatedScore;
       triage.assessed_severity_score = evaluatedScore;
 
-      if (dispStatus.isOpen && !explicitReferral.includes("104")) {
+      if (dispStatus.isOpen) {
         forwardingHierarchy = [dirDispensary, dir104, dirEsic, dirGovt, dirTieUp, dir108];
         triage.recommended_facility_type = nearestDispensary
           ? `${nearestDispensary.name} (ESIS Dispensary · Open Now)`
@@ -688,14 +688,16 @@ export async function POST(request) {
       } catch {
         saved = {};
       }
-      // Immediately log triage assessment to Google Sheet as "Call Only" (awaited with cap so Vercel never kills it)
-      try {
-        await Promise.race([
-          logCaseToSheetServer({ ...casePayload, ...saved }),
-          new Promise((res) => setTimeout(res, 4500)),
-        ]);
-      } catch (sheetErr) {
-        console.warn("Triage server sheet log notice:", sheetErr?.message);
+      // Immediately log triage assessment to Google Sheet as "Call Only" (skip for Test/Sandbox accounts)
+      if (!intake?.is_test_account) {
+        try {
+          await Promise.race([
+            logCaseToSheetServer({ ...casePayload, ...saved }),
+            new Promise((res) => setTimeout(res, 4500)),
+          ]);
+        } catch (sheetErr) {
+          console.warn("Triage server sheet log notice:", sheetErr?.message);
+        }
       }
     }
 
@@ -860,13 +862,15 @@ export async function POST(request) {
       try {
         await saveCase(fbkCasePayload).catch(() => ({}));
       } catch {}
-      try {
-        await Promise.race([
-          logCaseToSheetServer(fbkCasePayload),
-          new Promise((res) => setTimeout(res, 4500)),
-        ]);
-      } catch (sheetErr) {
-        console.warn("Fallback triage server sheet log notice:", sheetErr?.message);
+      if (!safeIntake?.is_test_account) {
+        try {
+          await Promise.race([
+            logCaseToSheetServer(fbkCasePayload),
+            new Promise((res) => setTimeout(res, 4500)),
+          ]);
+        } catch (sheetErr) {
+          console.warn("Fallback triage server sheet log notice:", sheetErr?.message);
+        }
       }
     }
 

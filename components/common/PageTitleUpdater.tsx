@@ -18,7 +18,6 @@ export const PAGE_TITLES: Record<string, string> = {
   "/onboarding": "Onboarding",
   "/quiz": "Quizzes",
   "/quizzes": "Quizzes",
-  "/data": "Data",
   "/team": "Team",
   "/profile": "Profile",
   "/reports": "Reports",

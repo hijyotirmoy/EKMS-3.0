@@ -58,17 +58,16 @@ import {
   ExternalLink,
   Download,
   UploadCloud,
-  FileDown,
 } from "lucide-react";
 import { AppointmentRecord } from "@/lib/appointmentTypes";
 import { ClinicalSummaryModal } from "@/components/appointments/ClinicalSummaryModal";
 import { CancelAppointmentModal } from "@/components/appointments/CancelAppointmentModal";
 import { DoctorAvailabilityModal } from "@/components/appointments/DoctorAvailabilityModal";
 import { SlotAvailabilityModal } from "@/components/appointments/SlotAvailabilityModal";
-import BulkUploadModal, { downloadBulkUploadTemplate } from "@/components/appointments/BulkUploadModal";
+import BulkUploadModal from "@/components/appointments/BulkUploadModal";
 import { GOOGLE_SHEET_URL, recordAppointmentBookingToSheet } from "@/lib/googleSheetsSync";
 import { useStaffDirectory } from "@/lib/useStaffDirectory";
-import { extractIpNumber, isNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage } from "@/lib/appointmentTypes";
+import { extractIpNumber, isNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
 import { areDatesMatching, getYesterdayDateString, getTomorrowDateString } from "@/lib/slotTiming";
 import { deleteAppointmentFromTriageApi } from "@/lib/triageSync";
 import { maskDispensaryIpNumber, maskDispensaryMobile, isDispensaryStaffAccount } from "@/lib/maskUtils";
@@ -203,6 +202,7 @@ export default function AdminManageAppointmentPage() {
   const { toast, showConfirm } = usePopup();
   const { getStaffName, getDoctorName, staffMap } = useStaffDirectory();
   const isDispensaryStaff = isDispensaryStaffAccount(userProfile);
+  const isTestAccount = Boolean(userProfile?.isTestAccount);
 
   useEffect(() => {
     document.title = "Manage Appointments";
@@ -238,10 +238,41 @@ export default function AdminManageAppointmentPage() {
   const [dispensaryStaffUsers, setDispensaryStaffUsers] = useState<UserProfile[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
 
+  // Scope appointments, dispensaries, and staff to Test Dispensary when Test Mode is enabled
+  const scopedAppointments = useMemo(() => {
+    if (!isTestAccount) return appointments;
+    return appointments.filter((app) =>
+      isTestDispensaryName(app.dispensaryName || (app as any).facilityName)
+    );
+  }, [appointments, isTestAccount]);
+
+  const scopedDispensaries = useMemo(() => {
+    const base = isTestAccount
+      ? dispensaries.filter((d) => isTestDispensaryName(d.name))
+      : dispensaries;
+    const existingNames = new Set(base.map((d) => (d.name || "").toLowerCase().trim()));
+    const extras: Facility[] = [];
+    scopedAppointments.forEach((app) => {
+      const name = String(app.dispensaryName || (app as any).facilityName || "").trim();
+      if (name && !existingNames.has(name.toLowerCase())) {
+        if (!isTestAccount || isTestDispensaryName(name)) {
+          existingNames.add(name.toLowerCase());
+          extras.push({ id: app.dispensaryId || name, name } as Facility);
+        }
+      }
+    });
+    return [...base, ...extras];
+  }, [dispensaries, scopedAppointments, isTestAccount]);
+
+  const scopedDispensaryStaffUsers = useMemo(() => {
+    if (!isTestAccount) return dispensaryStaffUsers;
+    return dispensaryStaffUsers.filter((s) => isTestDispensaryName(s.dispensaryName));
+  }, [dispensaryStaffUsers, isTestAccount]);
+
   // Extract unique agents for agent filter (clean Full Name as in profile)
   const uniqueAgents = useMemo(() => {
     const map = new Map<string, { name: string; key: string }>();
-    appointments.forEach((a) => {
+    scopedAppointments.forEach((a) => {
       const emailHint = a.bookedByEmail || a.agentEmail || "";
       const raw = a.bookedByName || a.bookedBy || a.agentName || (a as any).agent_name || a.agentId || emailHint;
       if (!raw && !emailHint) return;
@@ -253,7 +284,7 @@ export default function AdminManageAppointmentPage() {
       }
     });
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [appointments, staffMap]);
+  }, [scopedAppointments, staffMap]);
 
   // Details Modal State
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
@@ -556,7 +587,7 @@ export default function AdminManageAppointmentPage() {
     const todayStr = getTodayDateString();
     const tomorrowStr = getTomorrowDateString();
 
-    return appointments.filter((app) => {
+    return scopedAppointments.filter((app) => {
       // 0. Exclude deleted keys and anonymous beneficiaries
       let key = String(app.id || app.tokenNo || app.referenceNo || "").trim();
       let tokKey = String(app.tokenNo || "").trim();
@@ -676,7 +707,7 @@ export default function AdminManageAppointmentPage() {
 
       return true;
     });
-  }, [appointments, searchTerm, statusFilter, dateFilter, dispensaryFilter, staffFilter, agentFilter, dispensaryStaffUsers]);
+  }, [scopedAppointments, searchTerm, statusFilter, dateFilter, dispensaryFilter, staffFilter, agentFilter, dispensaryStaffUsers]);
 
   // Reset pagination on filter change
   useEffect(() => {
@@ -688,7 +719,7 @@ export default function AdminManageAppointmentPage() {
     const todayStr = getTodayDateString();
     const tomorrowStr = getTomorrowDateString();
 
-    const scopedForMetrics = appointments.filter((app) => {
+    const scopedForMetrics = scopedAppointments.filter((app) => {
       // 0. Exclude deleted keys and anonymous beneficiaries
       let key = String(app.id || app.tokenNo || app.referenceNo || "").trim();
       let tokKey = String(app.tokenNo || "").trim();
@@ -795,7 +826,7 @@ export default function AdminManageAppointmentPage() {
       completed,
       cancelled,
     };
-  }, [appointments, dateFilter, dispensaryFilter, staffFilter, agentFilter, dispensaryStaffUsers]);
+  }, [scopedAppointments, dateFilter, dispensaryFilter, staffFilter, agentFilter, dispensaryStaffUsers]);
 
   // Pagination calculation
   const totalPages = Math.ceil(filteredAppointments.length / ITEMS_PER_PAGE) || 1;
@@ -1051,7 +1082,7 @@ export default function AdminManageAppointmentPage() {
     try {
       setIsExportingExcel(true);
       const XLSX = await import("xlsx");
-      const listToExport = appointments && appointments.length > 0 ? appointments : [];
+      const listToExport = scopedAppointments && scopedAppointments.length > 0 ? scopedAppointments : [];
       if (listToExport.length === 0) {
         toast.error("No appointment records available to extract.");
         return;
@@ -1185,17 +1216,6 @@ export default function AdminManageAppointmentPage() {
             <span>{isExportingExcel ? "Extracting..." : "Extract Excel"}</span>
           </button>
 
-          {/* Download Bulk Upload Template Button */}
-          <button
-            type="button"
-            onClick={() => downloadBulkUploadTemplate()}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 hover:text-slate-900 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95 group"
-            title="Download Excel bulk upload template with pre-filled examples"
-          >
-            <FileDown className="w-3.5 h-3.5 text-indigo-600 group-hover:scale-110 transition-transform" />
-            <span>Template</span>
-          </button>
-
           {/* Bulk Upload Appointments Button */}
           <button
             type="button"
@@ -1207,18 +1227,20 @@ export default function AdminManageAppointmentPage() {
             <span>Bulk Upload</span>
           </button>
 
-          {/* Google Sheets Synced Register */}
-          <a
-            href={GOOGLE_SHEET_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95 group"
-            title="Open synced Google Sheets master register in a new tab"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 group-hover:scale-110 transition-transform" />
-            <span>Google Sheets</span>
-            <ExternalLink className="w-3 h-3 text-emerald-600 opacity-70" />
-          </a>
+          {/* Google Sheets Synced Register (hidden in Test Mode) */}
+          {!isTestAccount && (
+            <a
+              href={GOOGLE_SHEET_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95 group"
+              title="Open synced Google Sheets master register in a new tab"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 group-hover:scale-110 transition-transform" />
+              <span>Google Sheets</span>
+              <ExternalLink className="w-3 h-3 text-emerald-600 opacity-70" />
+            </a>
+          )}
         </div>
       </div>
 
@@ -1403,8 +1425,8 @@ export default function AdminManageAppointmentPage() {
             }}
             className="px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-teal-500 cursor-pointer shadow-2xs max-w-[190px]"
           >
-            <option value="all">All Dispensaries ({dispensaries.length})</option>
-            {dispensaries.map((d) => (
+            <option value="all">All Dispensaries ({scopedDispensaries.length})</option>
+            {scopedDispensaries.map((d) => (
               <option key={d.id} value={d.name}>
                 {d.name} {d.district ? `(${d.district})` : ""}
               </option>
@@ -1420,8 +1442,8 @@ export default function AdminManageAppointmentPage() {
             }}
             className="px-2.5 py-2 bg-teal-50/60 border border-teal-200 rounded-xl text-xs font-bold text-teal-800 outline-none focus:ring-2 focus:ring-teal-500 cursor-pointer shadow-2xs max-w-[170px]"
           >
-            <option value="all">All Staff ({dispensaryStaffUsers.length})</option>
-            {dispensaryStaffUsers.map((s) => (
+            <option value="all">All Staff ({scopedDispensaryStaffUsers.length})</option>
+            {scopedDispensaryStaffUsers.map((s) => (
               <option key={s.email} value={s.dispensaryName || s.email}>
                 {s.displayName}
               </option>
@@ -1831,8 +1853,8 @@ export default function AdminManageAppointmentPage() {
       <SlotAvailabilityModal
         isOpen={slotAvailabilityOpen}
         onClose={() => setSlotAvailabilityOpen(false)}
-        appointments={appointments}
-        facilities={dispensaries}
+        appointments={scopedAppointments}
+        facilities={scopedDispensaries}
       />
 
       {/* Bulk Upload Appointments Modal */}

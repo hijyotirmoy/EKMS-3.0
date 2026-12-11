@@ -30,6 +30,7 @@ export default function AdminCasesPage() {
         userProfile?.role?.toLowerCase().includes("master")
       ),
       isMasterAdmin: Boolean(userProfile?.role?.toLowerCase().includes("master")),
+      isTestAccount: Boolean(userProfile?.isTestAccount),
     };
   }, [user, userProfile]);
 

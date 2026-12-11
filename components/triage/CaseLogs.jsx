@@ -731,6 +731,15 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
   const baseFilteredCases = useMemo(() => {
     let list = [...cases];
 
+    // Test / Sandbox accounts only see their own cases
+    if (Boolean(currentAgent?.isTestAccount) && currentAgent?.email) {
+      const myEmail = String(currentAgent.email).toLowerCase().trim();
+      list = list.filter((c) => {
+        const cEmail = String(c.agent_email || c.intake?.agent_email || "").toLowerCase().trim();
+        return cEmail === myEmail;
+      });
+    }
+
     // Filter by date
     if (dateFilter === "today") {
       const target = getTodayDateString();

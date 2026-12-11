@@ -2451,6 +2451,13 @@ ${historySection}`;
       toast.error(`Cannot book appointment: ${facilityDisplayName} is currently offline in System Settings.`);
       return;
     }
+    if (Boolean(currentAgent?.isTestAccount)) {
+      const targetFacTest = String(selectedFacility?.name || facilityDisplayName || "").toLowerCase();
+      if (!targetFacTest.includes("test dispensary")) {
+        toast.error("Test / Sandbox account: appointments can only be booked at Test Dispensary.");
+        return;
+      }
+    }
     if (!apptTimeSlot) {
       toast.error("Please select a time slot before confirming appointment.");
       return;
@@ -3237,33 +3244,35 @@ ${historySection}`;
           _skipCollisionRealloc: alreadyCommittedToPrimary,
         }).catch(() => {})
       );
-      syncTasks.push(
-        recordAppointmentBookingToSheet(
-          {
-            ...newBooking,
-            tokenNo: newBooking.tokenNo || unifiedReferenceNo,
-            referenceNo: unifiedReferenceNo,
-            ipNumber: newBooking.ipNumber || resolvedIpNumber,
-            ip_number: newBooking.ip_number || resolvedIpNumber,
-            ipNo: newBooking.ipNo || resolvedIpNumber,
-            ip_no: newBooking.ip_no || resolvedIpNumber,
-            phone: newBooking.patientPhone || newBooking.phone || editData?.phone || intakeData?.phone || "",
-            case_ref: primaryTarget || caseRef,
-            caseId: primaryTarget || caseRef,
-            bookedByName: activeAgentName,
-            agentName: activeAgentName,
-            bookedBy: activeAgentName,
-            bookedByEmail: candidateEmail,
-            dispensaryName: (typeof targetFacilityName === "string" && targetFacilityName) ? targetFacilityName : (selectedFacility?.name || facilityDisplayName || newBooking.facilityName || newBooking.dispensaryName || "ESIS Dispensary"),
-            facilityName: (typeof targetFacilityName === "string" && targetFacilityName) ? targetFacilityName : (selectedFacility?.name || facilityDisplayName || newBooking.facilityName || newBooking.dispensaryName || "ESIS Dispensary"),
-            date: apptDate || newBooking.date || "",
-            timeSlot: activeSlotToBook || newBooking.timeSlot || "",
-            chiefComplaint: resolvedChiefComplaint || newBooking.purpose || newBooking.chiefComplaint || "",
-          },
-          activeAgentName,
-          primaryTarget || caseRef
-        ).catch((err) => console.warn("recordAppointmentBookingToSheet notice:", err))
-      );
+      if (!currentAgent?.isTestAccount) {
+        syncTasks.push(
+          recordAppointmentBookingToSheet(
+            {
+              ...newBooking,
+              tokenNo: newBooking.tokenNo || unifiedReferenceNo,
+              referenceNo: unifiedReferenceNo,
+              ipNumber: newBooking.ipNumber || resolvedIpNumber,
+              ip_number: newBooking.ip_number || resolvedIpNumber,
+              ipNo: newBooking.ipNo || resolvedIpNumber,
+              ip_no: newBooking.ip_no || resolvedIpNumber,
+              phone: newBooking.patientPhone || newBooking.phone || editData?.phone || intakeData?.phone || "",
+              case_ref: primaryTarget || caseRef,
+              caseId: primaryTarget || caseRef,
+              bookedByName: activeAgentName,
+              agentName: activeAgentName,
+              bookedBy: activeAgentName,
+              bookedByEmail: candidateEmail,
+              dispensaryName: (typeof targetFacilityName === "string" && targetFacilityName) ? targetFacilityName : (selectedFacility?.name || facilityDisplayName || newBooking.facilityName || newBooking.dispensaryName || "ESIS Dispensary"),
+              facilityName: (typeof targetFacilityName === "string" && targetFacilityName) ? targetFacilityName : (selectedFacility?.name || facilityDisplayName || newBooking.facilityName || newBooking.dispensaryName || "ESIS Dispensary"),
+              date: apptDate || newBooking.date || "",
+              timeSlot: activeSlotToBook || newBooking.timeSlot || "",
+              chiefComplaint: resolvedChiefComplaint || newBooking.purpose || newBooking.chiefComplaint || "",
+            },
+            activeAgentName,
+            primaryTarget || caseRef
+          ).catch((err) => console.warn("recordAppointmentBookingToSheet notice:", err))
+        );
+      }
       logUserActivity(candidateEmail || currentAgent?.email || "system@ekms.in", {
         desc: `Appointment Booked: ${newBooking.patientName || "Beneficiary"} (Token No: ${unifiedReferenceNo}) at ${
           (typeof targetFacilityName === "string" && targetFacilityName) ? targetFacilityName : (selectedFacility?.name || facilityDisplayName || newBooking.facilityName || newBooking.dispensaryName || "ESIS Dispensary")
@@ -4913,8 +4922,9 @@ ${historySection}`;
                                     const distStr = hasDist ? `${formatApproxKm(f.distance_km)} km` : "";
                                     const distBadge = distStr ? (idx === 0 ? `★ ${distStr} · ` : `${distStr} · `) : "";
                                     const area = f.district && !/^(NA|N\/A|0|null|undefined|-+)$/i.test(String(f.district).trim()) ? ` (${f.district})` : "";
+                                    const isOptionDisabled = Boolean(currentAgent?.isTestAccount) && !String(f?.name || "").toLowerCase().includes("test dispensary");
                                     return (
-                                      <option key={f.id || f.name || idx} value={f.id || f.name}>
+                                      <option key={f.id || f.name || idx} value={f.id || f.name} disabled={isOptionDisabled}>
                                         {distBadge}{f.name}{area}
                                       </option>
                                     );

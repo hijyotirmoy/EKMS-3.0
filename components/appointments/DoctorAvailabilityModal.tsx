@@ -30,7 +30,7 @@ import {
   checkDispensaryAvailabilityForDate,
   syncDoctorsToTriageAndBookingDb,
 } from "@/lib/doctorAvailability";
-import { isDispensaryMatch } from "@/lib/appointmentTypes";
+import { isDispensaryMatch, isTestDispensaryName } from "@/lib/appointmentTypes";
 import { getTriageBaseUrl } from "@/lib/triageSync";
 
 interface DoctorAvailabilityModalProps {
@@ -57,6 +57,7 @@ export function DoctorAvailabilityModal({
   initialDate,
 }: DoctorAvailabilityModalProps) {
   const { user, userProfile, isAdmin, isMasterAdmin } = useAuth();
+  const isTestAccount = Boolean(userProfile?.isTestAccount);
   const { toast } = usePopup();
 
   const [allDoctors, setAllDoctors] = useState<DoctorProfile[]>([]);
@@ -88,11 +89,18 @@ export function DoctorAvailabilityModal({
 
     const processDoctorDocs = (docsList: DoctorProfile[]) => {
       if (!isMounted) return;
+      const scopedDocs = isTestAccount
+        ? docsList.filter((doc) => isTestDispensaryName(doc.dispensaryName))
+        : docsList;
+
       // Ensure logged-in doctor is in list
       if (!isAdminMode && userProfile && isDoctorUser(userProfile)) {
         const myEmail = (userProfile.email || user?.email || userProfile.id || "").toLowerCase();
-        if (!docsList.some((doc) => doc.email === myEmail)) {
-          docsList.unshift({
+        if (
+          !scopedDocs.some((doc) => doc.email === myEmail) &&
+          (!isTestAccount || isTestDispensaryName(userProfile.dispensaryName))
+        ) {
+          scopedDocs.unshift({
             id: userProfile.id || myEmail,
             email: myEmail,
             displayName: userProfile.displayName || userProfile.name || "Doctor",
@@ -106,15 +114,17 @@ export function DoctorAvailabilityModal({
         }
       }
 
-      setAllDoctors(docsList);
-      syncDoctorsToTriageAndBookingDb(docsList);
+      setAllDoctors(scopedDocs);
+      if (!isTestAccount) {
+        syncDoctorsToTriageAndBookingDb(docsList);
+      }
 
       if (targetDoctor) {
         setSelectedDoctorId((targetDoctor.email || targetDoctor.id).toLowerCase());
       } else if (!isAdminMode && userProfile) {
         setSelectedDoctorId((userProfile.email || user?.email || userProfile.id || "").toLowerCase());
-      } else if (docsList.length > 0 && !selectedDoctorId) {
-        setSelectedDoctorId(docsList[0].email);
+      } else if (scopedDocs.length > 0 && !selectedDoctorId) {
+        setSelectedDoctorId(scopedDocs[0].email);
       }
     };
 

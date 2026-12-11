@@ -160,6 +160,20 @@ export default function AdminTeamsPage() {
     return "ESIC" + String(nextNum).padStart(3, "0") + "A";
   }, [users]);
 
+  const roleCounts = useMemo(() => {
+    let agents = 0;
+    let admins = 0;
+    let masterAdmins = 0;
+    let dispensaryStaff = 0;
+    users.forEach((u) => {
+      if (u.role === "Agent") agents++;
+      else if (u.role === "Admin") admins++;
+      else if (u.role === "Master Admin") masterAdmins++;
+      else if (u.role === "Dispensary Staff") dispensaryStaff++;
+    });
+    return { agents, admins, masterAdmins, dispensaryStaff };
+  }, [users]);
+
   // Filtered Users List
   const filteredUsers = useMemo(() => {
     let list = users;
@@ -456,19 +470,6 @@ export default function AdminTeamsPage() {
             />
           </div>
 
-          {/* All Role Filter */}
-          <select
-            value={selectedRole}
-            onChange={(e) => setSelectedRole(e.target.value)}
-            className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl font-semibold text-slate-700 outline-none shadow-2xs cursor-pointer"
-          >
-            <option value="All">All Roles</option>
-            <option value="Agent">Agents</option>
-            <option value="Dispensary Staff">Dispensary Staff</option>
-            <option value="Admin">Admins</option>
-            <option value="Master Admin">Master Admins</option>
-          </select>
-
           {/* Add Team Member Button */}
           <button
             onClick={() => handleOpenUserModal()}
@@ -478,6 +479,45 @@ export default function AdminTeamsPage() {
             <span>Add Team Member</span>
           </button>
         </div>
+      </div>
+
+      {/* 5 Small Role Filter Boxes */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 sm:gap-3">
+        {[
+          { role: "All", label: "Total", count: users.length, activeCls: "border-slate-900 bg-slate-50 ring-1 ring-slate-900/15", textCls: "text-slate-900" },
+          { role: "Agent", label: "Agents", count: roleCounts.agents, activeCls: "border-blue-600 bg-blue-50/50 ring-1 ring-blue-600/20", textCls: "text-blue-700" },
+          { role: "Admin", label: "Admins", count: roleCounts.admins, activeCls: "border-indigo-600 bg-indigo-50/50 ring-1 ring-indigo-600/20", textCls: "text-indigo-700" },
+          { role: "Master Admin", label: "Master Admins", count: roleCounts.masterAdmins, activeCls: "border-rose-600 bg-rose-50/50 ring-1 ring-rose-600/20", textCls: "text-rose-700" },
+          { role: "Dispensary Staff", label: "Dispensary Staff", count: roleCounts.dispensaryStaff, activeCls: "border-teal-600 bg-teal-50/50 ring-1 ring-teal-600/20", textCls: "text-teal-700" },
+        ].map((box) => {
+          const isActive = selectedRole === box.role;
+          return (
+            <button
+              key={box.role}
+              type="button"
+              onClick={() => setSelectedRole(box.role === "All" ? "All" : isActive ? "All" : box.role)}
+              className={`text-left rounded-2xl px-4 py-3 border transition cursor-pointer flex items-center justify-between ${
+                isActive
+                  ? `${box.activeCls} shadow-xs`
+                  : "bg-white border-slate-200 hover:border-slate-300 shadow-2xs"
+              }`}
+            >
+              <div>
+                <div className={`text-[11px] font-bold uppercase tracking-wider ${isActive ? box.textCls : "text-slate-500"}`}>
+                  {box.label}
+                </div>
+                <div className={`text-xl font-extrabold mt-0.5 ${isActive ? box.textCls : "text-slate-900"}`}>
+                  {box.count}
+                </div>
+              </div>
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                isActive ? "bg-white/80 border-current " + box.textCls : "bg-slate-50 text-slate-400 border-slate-200"
+              }`}>
+                {isActive ? "Filtered" : "Filter"}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Cards Grid */}
@@ -504,18 +544,11 @@ export default function AdminTeamsPage() {
                     key={member.email}
                     className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-5 shadow-xs hover:shadow-md transition-all text-center flex flex-col items-center justify-between relative group"
                   >
-                    {/* Top Row: Streak badge (left) & Edit/Delete icons + ID (right) */}
+                    {/* Top Row: Agent ID (left) & Edit/Delete icons (right) */}
                     <div className="flex items-center justify-between w-full mb-2 sm:mb-3 text-[10px] sm:text-xs">
-                      {streak > 0 ? (
-                        <span className="flex items-center gap-1 font-bold text-rose-600 bg-rose-50 px-1.5 sm:px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] border border-rose-100">
-                          <Flame className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-rose-500 text-rose-500" />
-                          <span>{streak}d</span>
-                        </span>
-                      ) : (
-                        <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 font-mono">
-                          {member.agentId || "#---"}
-                        </span>
-                      )}
+                      <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 font-mono">
+                        {member.agentId || ""}
+                      </span>
 
                       {/* Top Right Action Icons: Edit & Delete */}
                       <div className="flex items-center gap-1">

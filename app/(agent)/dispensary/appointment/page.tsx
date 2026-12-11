@@ -47,7 +47,7 @@ import { CancelAppointmentModal } from "@/components/appointments/CancelAppointm
 import { DoctorAvailabilityModal } from "@/components/appointments/DoctorAvailabilityModal";
 import { isDoctorUser } from "@/lib/doctorAvailability";
 import { useStaffDirectory } from "@/lib/useStaffDirectory";
-import { extractIpNumber, isNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage } from "@/lib/appointmentTypes";
+import { extractIpNumber, isNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
 import { deleteAppointmentFromTriageApi } from "@/lib/triageSync";
 import { maskDispensaryIpNumber, maskDispensaryMobile, isDispensaryStaffAccount } from "@/lib/maskUtils";
 
@@ -257,6 +257,7 @@ export default function AppointmentPage() {
   }, []);
 
   const isDispensaryStaff = isDispensaryStaffAccount(userProfile);
+  const isTestAccount = Boolean(userProfile?.isTestAccount);
 
   const staffDispensaryName = (userProfile as any)?.dispensaryName || "";
 
@@ -387,17 +388,23 @@ export default function AppointmentPage() {
     };
   }, []);
 
-  // Scoped Appointments: Dispensary Staff can ONLY see appointments of their assigned dispensary
+  // Scoped Appointments: Test accounts see only Test Dispensary; Dispensary Staff see only their assigned dispensary
   const scopedAppointments = useMemo(() => {
+    let base = appointments;
+    if (isTestAccount) {
+      base = base.filter((app) =>
+        isTestDispensaryName(app.dispensaryName || (app as any).facilityName)
+      );
+    }
     if (isDispensaryStaff) {
       if (!staffDispensaryName) return [];
       const staffDispId = (userProfile?.dispensaryId || "").trim();
-      return appointments.filter((app) => {
+      return base.filter((app) => {
         return isDispensaryMatch(app.dispensaryName, staffDispensaryName, app.dispensaryId, staffDispId);
       });
     }
-    return appointments;
-  }, [appointments, isDispensaryStaff, staffDispensaryName, userProfile?.dispensaryId]);
+    return base;
+  }, [appointments, isTestAccount, isDispensaryStaff, staffDispensaryName, userProfile?.dispensaryId]);
 
   // Date Scoped Appointments (filtered by dateFilter, or all if empty)
   const dateScopedAppointments = useMemo(() => {

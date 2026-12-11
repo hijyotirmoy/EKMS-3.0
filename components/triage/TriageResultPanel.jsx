@@ -333,21 +333,20 @@ export function resolveDirectiveIds(t, result, activeFacilities = null) {
         isNaco: isNacoHIV,
       });
 
-      if (needsMedicalTreatment) {
-        if (dispensaryStatus.isOpen && !isOffHours) {
-          orderedDirectiveIds = ["ESIS_DISPENSARY", isEsicWithin15Km ? "ESIC_HOSPITAL" : "DIST_HOSPITAL", isEsicWithin15Km ? "DIST_HOSPITAL" : "ESIC_HOSPITAL", "TIE_UP_FACILITY", "TELE_104", "CALL_108"];
-        } else {
-          // Dispensary is CLOSED: USER MANDATE: Do NOT stop at 104! Forward to hospital!
+      if (dispensaryStatus.isOpen && !isOffHours) {
+        // Dispensary is OPEN: always route Mild cases to ESIS Dispensary as primary
+        orderedDirectiveIds = ["ESIS_DISPENSARY", "TELE_104", isEsicWithin15Km ? "ESIC_HOSPITAL" : "DIST_HOSPITAL", isEsicWithin15Km ? "DIST_HOSPITAL" : "ESIC_HOSPITAL", "TIE_UP_FACILITY", "CALL_108"];
+      } else if (needsMedicalTreatment) {
+        // Dispensary is CLOSED: USER MANDATE: Do NOT stop at 104! Forward to hospital!
         if (isEsicWithin15Km) {
           orderedDirectiveIds = ["ESIC_HOSPITAL", "DIST_HOSPITAL", "TIE_UP_FACILITY", "TELE_104", "ESIS_DISPENSARY", "CALL_108"];
         } else {
           orderedDirectiveIds = ["DIST_HOSPITAL", "TIE_UP_FACILITY", "ESIC_HOSPITAL", "TELE_104", "ESIS_DISPENSARY", "CALL_108"];
         }
+      } else {
+        // Dispensary is CLOSED & pure consultation case: 104 is primary
+        orderedDirectiveIds = ["TELE_104", "ESIS_DISPENSARY", "ESIC_HOSPITAL", "DIST_HOSPITAL", "TIE_UP_FACILITY", "CALL_108"];
       }
-    } else {
-      // Pure consultation case (only advice/guidance/counseling needed): 104 is primary
-      orderedDirectiveIds = ["TELE_104", "ESIS_DISPENSARY", "ESIC_HOSPITAL", "DIST_HOSPITAL", "TIE_UP_FACILITY", "CALL_108"];
-    }
     }
   }
 
@@ -2362,6 +2361,9 @@ export const TriageResultPanel = ({
                 );
 
                 const isAcc = isFacilityAccepting(f);
+                const isTestAccount = Boolean(currentAgent?.isTestAccount);
+                const isTestDispensaryFacility = String(f?.name || "").toLowerCase().includes("test dispensary");
+                const isTestAccountRestricted = isTestAccount && !isTestDispensaryFacility;
 
                 return (
                   <li
@@ -2448,18 +2450,21 @@ export const TriageResultPanel = ({
                           ) : (
                             <button
                               type="button"
-                              disabled={isFacilityLockedOut || !isAcc}
+                              disabled={isFacilityLockedOut || !isAcc || isTestAccountRestricted}
                               onClick={(e) => {
                                 e.stopPropagation();
+                                if (isTestAccountRestricted) return;
                                 handleCardAction(f, "book");
                               }}
                               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition shadow-2xs whitespace-nowrap ${
-                                isFacilityLockedOut || !isAcc
+                                isFacilityLockedOut || !isAcc || isTestAccountRestricted
                                   ? "border-border/50 bg-muted/40 text-muted-foreground/50 opacity-40 cursor-not-allowed pointer-events-none"
                                   : "border-orange-500/60 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white cursor-pointer active:scale-95 shadow-xs"
                               }`}
                               title={
-                                !isAcc
+                                isTestAccountRestricted
+                                  ? "Test account: booking allowed only at Test Dispensary"
+                                  : !isAcc
                                   ? "Facility offline: bookings and forwarding suspended"
                                   : isFacilityLockedOut
                                   ? `Booking locked to ${lockedForwardTarget || lockedBookedTarget || "dispatched destination"}`

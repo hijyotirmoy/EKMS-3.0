@@ -73,6 +73,30 @@ export const ALL_AGENT_PAGES: AppPageDef[] = [
     iconName: "CalendarClock",
   },
   {
+    path: "/triage",
+    label: "Triage & Clinical Probing",
+    category: "Agent",
+    description: "Clinical symptoms probing, AI consultation, and facility triage",
+    iconName: "HeartPulse",
+  },
+  {
+    path: "/reports",
+    label: "Issue & Bug Reports",
+    category: "Agent",
+    description: "Submit feedback and report portal issues to admins",
+    iconName: "Flag",
+  },
+  {
+    path: "/profile",
+    label: "User Profile",
+    category: "Agent",
+    description: "Personal account, streak, and quiz achievements",
+    iconName: "User",
+  },
+];
+
+export const ALL_DISPENSARY_PAGES: AppPageDef[] = [
+  {
     path: "/dispensary/appointment",
     label: "Disp Appointments",
     category: "Agent",
@@ -99,34 +123,6 @@ export const ALL_AGENT_PAGES: AppPageDef[] = [
     category: "Agent",
     description: "Medicine dispensation and visit completion",
     iconName: "Pill",
-  },
-  {
-    path: "/data",
-    label: "Core Data Search",
-    category: "Agent",
-    description: "Searchable reference database and operational records",
-    iconName: "Database",
-  },
-  {
-    path: "/triage",
-    label: "Triage & Clinical Probing",
-    category: "Agent",
-    description: "Clinical symptoms probing, AI consultation, and facility triage",
-    iconName: "HeartPulse",
-  },
-  {
-    path: "/reports",
-    label: "Issue & Bug Reports",
-    category: "Agent",
-    description: "Submit feedback and report portal issues to admins",
-    iconName: "Flag",
-  },
-  {
-    path: "/profile",
-    label: "User Profile",
-    category: "Agent",
-    description: "Personal account, streak, and quiz achievements",
-    iconName: "User",
   },
 ];
 
@@ -182,10 +178,17 @@ export const ALL_ADMIN_PAGES: AppPageDef[] = [
   },
   {
     path: "/admin/dispensary",
-    label: "Manage Appointment",
+    label: "Manage Dispensary",
     category: "Admin",
-    description: "Create and manage dispensary appointment accounts and branch access",
+    description: "Create and manage dispensary accounts and branch access",
     iconName: "CalendarClock",
+  },
+  {
+    path: "/admin/announcements",
+    label: "Announcements",
+    category: "Admin",
+    description: "Create and manage portal announcements",
+    iconName: "Megaphone",
   },
   {
     path: "/admin/missing-content",
@@ -307,13 +310,19 @@ export const isPageRestricted = (
       "/dispensary/reception",
       "/dispensary/doctor",
       "/dispensary/pharmacy",
-      "/admin/cases",
       "/profile",
       "/reports",
       myDeskPath,
     ]);
 
     if (!allowedDispensaryPages.has(normalizedCurrent)) {
+      return true;
+    }
+  }
+
+  // Agents cannot access Dispensary desks or Admin pages
+  if (!isDispensaryStaff && !isAdminOrMaster) {
+    if (normalizedCurrent.startsWith("/dispensary")) {
       return true;
     }
   }

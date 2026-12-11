@@ -102,7 +102,7 @@ import {
 } from "@/lib/maskUtils";
 import { formatAgentFullName, formatAgentFirstName } from "@/lib/utils";
 import { useStaffDirectory } from "@/lib/useStaffDirectory";
-import { getEffectiveAppointmentStage } from "@/lib/appointmentTypes";
+import { getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
 
 const TIME_SLOTS = ALL_OPD_TIME_SLOTS;
 
@@ -839,6 +839,7 @@ export default function AppointmentsPage() {
         userProfile?.role?.toLowerCase() === "master admin"
       ),
       isMasterAdmin: Boolean(userProfile?.role?.toLowerCase().includes("master")),
+      isTestAccount: Boolean(userProfile?.isTestAccount),
     };
   }, [user, userProfile]);
 
@@ -2183,21 +2184,37 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     }
   }, [facilityList.length]);
 
+  const isTestAccount = Boolean(currentAgent?.isTestAccount);
+
   const enabledFacilities = useMemo(() => {
     let list = facilityList;
     if (!list || list.length === 0) {
       list = DISPENSARY_OPTIONS.filter((d) => d !== "All Dispensaries").map((name) => ({ name }));
     }
-    return list.filter((f) => isFacilityAccepting(f));
-  }, [facilityList, availabilityVersion]);
+    const accepting = list.filter((f) => isFacilityAccepting(f));
+    if (!isTestAccount) return accepting;
+    const testOnly = accepting.filter((f) => isTestDispensaryName(f.name));
+    if (testOnly.length > 0) return testOnly;
+    const fromList = list.filter((f) => isTestDispensaryName(f.name));
+    return fromList.length > 0 ? fromList : [{ id: "test-dispensary", name: "Test Dispensary" }];
+  }, [facilityList, availabilityVersion, isTestAccount]);
 
   const dispensaryFilterOptions = useMemo(() => {
     const set = new Set<string>();
     enabledFacilities.forEach((f: any) => {
       if (f.name) set.add(f.name);
     });
+    const sourceApps = isTestAccount
+      ? appointments.filter((app) =>
+          isTestDispensaryName(app.dispensaryName || (app as any).facilityName)
+        )
+      : appointments;
+    sourceApps.forEach((app: any) => {
+      const name = String(app.dispensaryName || app.facilityName || "").trim();
+      if (name) set.add(name);
+    });
     return ["All Dispensaries", ...Array.from(set)];
-  }, [enabledFacilities]);
+  }, [enabledFacilities, appointments, isTestAccount]);
 
   const activeSlotModalFacility = useMemo(() => {
     if (slotModalFacility) return slotModalFacility;
@@ -2213,10 +2230,15 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     let past = 0;
     const isWeekend = isWeekendOrHoliday(slotModalDate);
     const satInfo = getSaturdayInfo(slotModalDate);
+    const scopedAppsForSlots = isTestAccount
+      ? appointments.filter((app) =>
+          isTestDispensaryName(app.dispensaryName || (app as any).facilityName)
+        )
+      : appointments;
 
     ALL_OPD_TIME_SLOTS.forEach((slot) => {
       // Check reservation FIRST (even on past dates or weekends, if booked, mark as booked)
-      const isReserved = isSlotReserved(slot, slotModalDate, activeSlotModalFacility, appointments);
+      const isReserved = isSlotReserved(slot, slotModalDate, activeSlotModalFacility, scopedAppsForSlots);
       if (isReserved) {
         booked++;
         return;
@@ -2234,7 +2256,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     });
 
     return { total: ALL_OPD_TIME_SLOTS.length, available, booked, past, isWeekend, satInfo };
-  }, [slotModalDate, activeSlotModalFacility, appointments]);
+  }, [slotModalDate, activeSlotModalFacility, appointments, isTestAccount]);
 
   // Date helpers
   const todayStr = useMemo(() => {
@@ -2326,6 +2348,13 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     if (isSlotInPast(targetSlot, targetDate)) {
       toast.error("Selected time slot is unavailable or has already passed. Please select an upcoming slot.");
       return;
+    }
+
+    if (Boolean(currentAgent?.isTestAccount)) {
+      if (!String(manualBookingModal.dispensaryName || "").toLowerCase().includes("test dispensary")) {
+        toast.error("Test / Sandbox account: appointments can only be booked at Test Dispensary.");
+        return;
+      }
     }
 
     setActionLoading(true);
@@ -2544,7 +2573,9 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
       });
       broadcastEvent("APPOINTMENTS_UPDATED", { appointment: payload });
       broadcastEvent("APPOINTMENT_CREATED", { appointment: payload });
-      recordAppointmentBookingToSheet(payload, currentAgent).catch(() => {});
+      if (!currentAgent?.isTestAccount) {
+        recordAppointmentBookingToSheet(payload, currentAgent).catch(() => {});
+      }
       setManualBookingModal({
         open: false,
         patientName: "",
@@ -2567,10 +2598,18 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     }
   };
 
+  // Scope appointments to Test Dispensary only for Test / Sandbox accounts
+  const visibleAppointments = useMemo(() => {
+    if (!isTestAccount) return appointments;
+    return appointments.filter((app) =>
+      isTestDispensaryName(app.dispensaryName || (app as any).facilityName)
+    );
+  }, [appointments, isTestAccount]);
+
   // Compute list of unique agents by Full Name (as in profile, eliminates duplicate entries like "mohsin.ansari" and "Mohsin Ansari")
   const uniqueAgents = useMemo(() => {
     const map = new Map<string, { name: string; key: string; count: number }>();
-    appointments.forEach((a) => {
+    visibleAppointments.forEach((a) => {
       const emailHint = a.bookedByEmail || a.agentEmail || "";
       const raw = a.bookedByName || a.bookedBy || a.agentName || a.agent_name || a.agentId || emailHint;
       if (!raw && !emailHint) return;
@@ -2589,11 +2628,11 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     });
 
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [appointments, staffMap]);
+  }, [visibleAppointments, staffMap]);
 
   // Filtered Appointments
   const filteredAppointments = useMemo(() => {
-    return appointments.filter((app) => {
+    return visibleAppointments.filter((app) => {
       // Search
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
@@ -2670,7 +2709,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
 
       return true;
     });
-  }, [appointments, searchQuery, statusFilter, agentFilter, dispensaryFilter, dateFilter, customDate, todayStr, tomorrowStr]);
+  }, [visibleAppointments, searchQuery, statusFilter, agentFilter, dispensaryFilter, dateFilter, customDate, todayStr, tomorrowStr]);
 
   // Paginated Appointments (20 per page)
   const totalPages = Math.ceil(filteredAppointments.length / APPOINTMENTS_PAGE_SIZE) || 1;
@@ -2686,7 +2725,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     let cancelled = 0;
     let total = 0;
 
-    appointments.forEach((app) => {
+    visibleAppointments.forEach((app) => {
       // 1. Facility / Dispensary filter
       if (dispensaryFilter !== "All Dispensaries" && dispensaryFilter !== "all") {
         const appDisp = String(app.dispensaryName || app.facilityName || "").toLowerCase();
@@ -2741,7 +2780,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     });
 
     return { total, scheduled, visited, cancelled };
-  }, [appointments, dispensaryFilter, agentFilter, dateFilter, customDate, uniqueAgents, todayStr, tomorrowStr]);
+  }, [visibleAppointments, dispensaryFilter, agentFilter, dateFilter, customDate, uniqueAgents, todayStr, tomorrowStr]);
 
   // Bulk Selection Handlers
   const toggleSelectAll = useCallback(() => {
@@ -2971,8 +3010,8 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
             <span>Slot Availability</span>
           </button>
 
-          {/* Action: Google Sheet Link & Sync - ONLY visible to Admin & Master Admin */}
-          {isAdmin && (
+          {/* Action: Google Sheet Link & Sync - ONLY visible to Admin & Master Admin (hidden in Test Mode) */}
+          {isAdmin && !isTestAccount && (
             <a
               href={GOOGLE_SHEET_URL}
               target="_blank"
@@ -5348,7 +5387,9 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                         </option>
                       ))}
                       {enabledFacilities.length === 0 && (
-                        <option value="ESIS Dispensary, Amingaon">ESIS Dispensary, Amingaon</option>
+                        <option value={isTestAccount ? "Test Dispensary" : "ESIS Dispensary, Amingaon"}>
+                          {isTestAccount ? "Test Dispensary" : "ESIS Dispensary, Amingaon"}
+                        </option>
                       )}
                     </select>
                     <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
@@ -5569,7 +5610,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 border border-border/60 rounded-2xl p-2.5 bg-slate-50/50 dark:bg-slate-900/30">
                 {ALL_OPD_TIME_SLOTS.map((slot) => {
                   const isWeekend = slotModalStats.isWeekend;
-                  const booking = findSlotBooking(slot, slotModalDate, activeSlotModalFacility, appointments);
+                  const booking = findSlotBooking(slot, slotModalDate, activeSlotModalFacility, visibleAppointments);
                   const isReserved = Boolean(booking);
                   const isPast = !isReserved && isSlotInPast(slot, slotModalDate);
 

@@ -262,33 +262,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loginWithRole = async (requestedRole: UserRole, emailOrId: string, pass: string) => {
     let cleanEmail = emailOrId.trim().toLowerCase();
 
-    // If identifier doesn't contain '@', resolve by dispensaryId or agentId from Firestore
+    // If identifier doesn't contain '@', resolve by dispensaryId or agentId from Firestore in parallel
     if (!cleanEmail.includes("@")) {
       try {
-        const qDisp = query(collection(db, "users"), where("dispensaryId", "==", emailOrId.trim()));
-        const snapDisp = await getDocs(qDisp);
-        if (!snapDisp.empty) {
-          const docData = snapDisp.docs[0].data();
-          if (docData?.email) {
-            cleanEmail = docData.email.toLowerCase().trim();
-          }
+        const trimmedId = emailOrId.trim();
+        const [dispRes, agentRes, dispDocRes] = await Promise.allSettled([
+          getDocs(query(collection(db, "users"), where("dispensaryId", "==", trimmedId))),
+          getDocs(query(collection(db, "users"), where("agentId", "==", trimmedId))),
+          getDoc(doc(db, "dispensaries", cleanEmail)),
+        ]);
+
+        const snapDisp = dispRes.status === "fulfilled" ? dispRes.value : null;
+        const snapAgent = agentRes.status === "fulfilled" ? agentRes.value : null;
+        const dispDoc = dispDocRes.status === "fulfilled" ? dispDocRes.value : null;
+
+        if (snapDisp && !snapDisp.empty && snapDisp.docs[0].data()?.email) {
+          cleanEmail = snapDisp.docs[0].data().email.toLowerCase().trim();
+        } else if (snapAgent && !snapAgent.empty && snapAgent.docs[0].data()?.email) {
+          cleanEmail = snapAgent.docs[0].data().email.toLowerCase().trim();
+        } else if (dispDoc?.exists() && dispDoc.data()?.email) {
+          cleanEmail = dispDoc.data().email.toLowerCase().trim();
         } else {
-          const qAgent = query(collection(db, "users"), where("agentId", "==", emailOrId.trim()));
-          const snapAgent = await getDocs(qAgent);
-          if (!snapAgent.empty) {
-            const docData = snapAgent.docs[0].data();
-            if (docData?.email) {
-              cleanEmail = docData.email.toLowerCase().trim();
-            }
-          } else {
-            // Also check direct document in dispensaries collection if any
-            const dispDoc = await getDoc(doc(db, "dispensaries", cleanEmail));
-            if (dispDoc.exists() && dispDoc.data()?.email) {
-              cleanEmail = dispDoc.data().email.toLowerCase().trim();
-            } else {
-              cleanEmail = `${cleanEmail}@ekms.in`;
-            }
-          }
+          cleanEmail = `${cleanEmail}@ekms.in`;
         }
       } catch (e) {
         cleanEmail = `${cleanEmail}@ekms.in`;
@@ -315,34 +310,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (e) {}
     };
 
-    // 1. Check if user account is currently locked (Firestore + API + localStorage)
+    // 1. Check if user account is currently locked (Firestore + API + localStorage) in parallel
     let userData: any = null;
+    let prefetchedUserProfile: UserProfile | null = null;
     try {
-      const lockSnap = await getDoc(doc(db, "security_locks", cleanEmail));
-      if (lockSnap.exists()) {
-        userData = lockSnap.data();
-      } else {
-        const userSnap = await getDoc(userDocRef);
-        if (userSnap.exists()) {
-          userData = userSnap.data();
-        }
-      }
-    } catch (e) {
-      console.warn("Firestore pre-login check:", e);
-    }
+      const [lockRes, userRes, apiRes] = await Promise.allSettled([
+        getDoc(doc(db, "security_locks", cleanEmail)),
+        getDoc(userDocRef),
+        fetch(`/api/auth/security-lock?email=${encodeURIComponent(cleanEmail)}`),
+      ]);
 
-    // Also check server API in case client Firestore was stale
-    try {
-      const res = await fetch(`/api/auth/security-lock?email=${encodeURIComponent(cleanEmail)}`);
-      if (res.ok) {
-        const apiData = await res.json();
+      if (userRes.status === "fulfilled" && userRes.value.exists()) {
+        prefetchedUserProfile = userRes.value.data() as UserProfile;
+      }
+
+      if (lockRes.status === "fulfilled" && lockRes.value.exists()) {
+        userData = lockRes.value.data();
+      } else if (prefetchedUserProfile) {
+        userData = prefetchedUserProfile;
+      }
+
+      if (apiRes.status === "fulfilled" && apiRes.value.ok) {
+        const apiData = await apiRes.value.json();
         if (apiData.isLocked === false && (apiData.failedAttempts === 0 || !apiData.failedAttempts)) {
           userData = { isLocked: false, failedAttempts: 0 };
         } else if (apiData.isLocked) {
           userData = apiData;
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn("Firestore pre-login check:", e);
+    }
 
     const localData = getLocalLock();
 
@@ -492,27 +490,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new Error("Authentication failed. Please check your credentials.");
     }
 
-    // Clear local & server lock record on successful sign-in
+    // Clear local lock record on successful sign-in and reuse prefetched profile when available
     setLocalLock({ isLocked: false, failedAttempts: 0, lockedUntil: 0 });
     const currentUser = userCredential.user;
-    try {
-      const idToken = await currentUser.getIdToken();
-      fetch("/api/auth/security-lock", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ email: cleanEmail, action: "unlock" }),
-      }).catch(() => {});
 
-      await Promise.allSettled([
-        setDoc(doc(db, "security_locks", cleanEmail), { isLocked: false, failedAttempts: 0, lockedUntil: null }, { merge: true }),
-        setDoc(userDocRef, { isLocked: false, failedAttempts: 0, lockedUntil: null }, { merge: true }),
-      ]);
-    } catch (e) {}
-
-    const profile = await fetchUserProfile(currentUser);
+    let profile = prefetchedUserProfile;
+    if (profile) {
+      setUserProfile(profile);
+    } else {
+      profile = await fetchUserProfile(currentUser);
+    }
     const actualRole: UserRole = profile?.role || "Agent";
 
     // Maintenance Check
@@ -551,61 +538,80 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     syncAuthRoleCookie(actualRole);
 
-    // Record login session ONLY when user logs in via the login window/form & reset failed counter
-    try {
-      const d = new Date();
-      const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-      const docId = `${cleanEmail}_${today}`;
-      const userName = profile?.displayName || profile?.name || currentUser.displayName || cleanEmail.split("@")[0];
+    // Record login session & clear server lock flags in the background so login completes immediately
+    void (async () => {
+      try {
+        currentUser
+          .getIdToken()
+          .then((idToken) =>
+            fetch("/api/auth/security-lock", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({ email: cleanEmail, action: "unlock" }),
+            })
+          )
+          .catch(() => {});
 
-      const snap = await getDoc(doc(logsDb, "daily_activity", docId));
-      if (!snap.exists()) {
-        await setDoc(doc(logsDb, "daily_activity", docId), {
-          email: cleanEmail,
-          name: userName,
-          date: today,
-          loginTime: now,
-          firstLogin: now,
-          lastActive: now,
-          loginCount: 1,
-          totalSeconds: 0,
-          pageVisits: {},
-          timelineEvents: [],
+        const d = new Date();
+        const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const docId = `${cleanEmail}_${today}`;
+        const userName = profile?.displayName || profile?.name || currentUser.displayName || cleanEmail.split("@")[0];
+
+        const [snap] = await Promise.all([
+          getDoc(doc(logsDb, "daily_activity", docId)),
+          setDoc(doc(db, "security_locks", cleanEmail), { isLocked: false, failedAttempts: 0, lockedUntil: null }, { merge: true }).catch(() => {}),
+          setDoc(
+            userDocRef,
+            {
+              failedAttempts: 0,
+              isLocked: false,
+              lockedUntil: null,
+              lockReason: null,
+              lastLogin: now,
+              lastActive: now,
+              isOnline: true,
+            },
+            { merge: true }
+          ).catch(() => {}),
+        ]);
+
+        if (!snap.exists()) {
+          await setDoc(doc(logsDb, "daily_activity", docId), {
+            email: cleanEmail,
+            name: userName,
+            date: today,
+            loginTime: now,
+            firstLogin: now,
+            lastActive: now,
+            loginCount: 1,
+            totalSeconds: 0,
+            pageVisits: {},
+            timelineEvents: [],
+          });
+        } else {
+          await updateDoc(doc(logsDb, "daily_activity", docId), {
+            name: userName,
+            lastActive: now,
+            loginTime: now,
+            loginCount: increment(1),
+          });
+        }
+
+        // Also log into userActivityLogs collection for global system logs
+        const sessionNum = snap.exists() ? (snap.data()?.loginCount || 0) + 1 : 1;
+        logUserActivity(cleanEmail, {
+          desc: `Logged in to EKMS Portal (Session #${sessionNum})`,
+          type: "auth",
+          color: "emerald",
+          icon: "LogIn",
         });
-      } else {
-        await updateDoc(doc(logsDb, "daily_activity", docId), {
-          name: userName,
-          lastActive: now,
-          loginTime: now,
-          loginCount: increment(1),
-        });
+      } catch (err) {
+        console.error("Login session tracking error:", err);
       }
-
-      // Also log into userActivityLogs collection for global system logs
-      const sessionNum = snap.exists() ? (snap.data()?.loginCount || 0) + 1 : 1;
-      logUserActivity(cleanEmail, {
-        desc: `Logged in to EKMS Portal (Session #${sessionNum})`,
-        type: "auth",
-        color: "emerald",
-        icon: "LogIn",
-      });
-
-      await setDoc(
-        userDocRef,
-        {
-          failedAttempts: 0,
-          isLocked: false,
-          lockedUntil: null,
-          lockReason: null,
-          lastLogin: now,
-          lastActive: now,
-          isOnline: true,
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      console.error("Login session tracking error:", err);
-    }
+    })();
   };
 
   const logout = async () => {

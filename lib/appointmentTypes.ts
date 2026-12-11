@@ -411,3 +411,8 @@ export function formatStaffTimestamp(val: any): string {
   }
 }
 
+/** Returns true when a dispensary or facility name refers to Test Dispensary. */
+export function isTestDispensaryName(name?: string | null): boolean {
+  return String(name || "").toLowerCase().includes("test dispensary");
+}
+

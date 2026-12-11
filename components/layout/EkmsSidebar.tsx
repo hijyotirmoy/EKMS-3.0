@@ -9,7 +9,7 @@ import { collection, query, where, getDocs, doc, onSnapshot, orderBy, limit } fr
 import { db, bookingDb, getActiveBookingDb } from "@/lib/firebase";
 import { getCachedData, setCachedData, clearCachedData } from "@/lib/firestoreCache";
 import { getOrFetchCollection } from "@/lib/cache";
-import { isDispensaryMatch, isNonClinicalAppointment, getEffectiveAppointmentStage } from "@/lib/appointmentTypes";
+import { isDispensaryMatch, isNonClinicalAppointment, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
 import {
   Home,
   Folder,
@@ -273,6 +273,10 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
         snap.forEach((docSnap) => {
           const data = docSnap.data();
 
+          if (userProfile?.isTestAccount && !isTestDispensaryName(data.dispensaryName || data.facilityName)) {
+            return;
+          }
+
           if (isDispensaryUser && staffDispensary) {
             if (!isDispensaryMatch(data.dispensaryName, staffDispensary, data.dispensaryId, userProfile?.dispensaryId)) {
               return;
@@ -308,7 +312,7 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
         if (typeof unsub === "function") unsub();
       } catch (_) {}
     };
-  }, [isLoggedIn, isDispensaryUser, isAdmin, userProfile?.dispensaryName, userProfile?.dispensaryId, activeDateFilter]);
+  }, [isLoggedIn, isDispensaryUser, isAdmin, userProfile?.dispensaryName, userProfile?.dispensaryId, userProfile?.isTestAccount, activeDateFilter]);
 
   // Compute agent-specific pending courses
   const pendingCoursesCount = React.useMemo(() => {
@@ -373,7 +377,6 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
     { href: "/team", label: "Team", icon: Users, color: "text-blue-600" },
     { href: "/booking", label: "Booking", icon: CalendarCheck, color: "text-amber-500" },
     { href: "/appointment", label: "Appointments", icon: CalendarClock, color: "text-teal-600" },
-    { href: "/data", label: "Data", icon: Database, color: "text-teal-600" },
     { href: "/triage", label: "Triage", icon: TIcon, color: "text-emerald-600" },
   ];
 
@@ -481,13 +484,14 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
       })
     : [];
 
-  const visibleDispensaryLinks = isLoggedIn
-    ? dispensaryLinks.filter((item) => {
-        if ((item as any).adminOnly && !isAdmin) return false;
-        if ((item as any).doctorOnly && !isDoctorUser(userProfile)) return false;
-        return !isPageRestricted(item.href, userProfile);
-      })
-    : [];
+  const visibleDispensaryLinks =
+    isLoggedIn && (isAdmin || isDispensaryUser)
+      ? dispensaryLinks.filter((item) => {
+          if ((item as any).adminOnly && !isAdmin) return false;
+          if ((item as any).doctorOnly && !isDoctorUser(userProfile)) return false;
+          return !isPageRestricted(item.href, userProfile);
+        })
+      : [];
 
   const visibleAdminLinks = isAdmin
     ? adminLinks.filter((item) => !isPageRestricted(item.href, userProfile))

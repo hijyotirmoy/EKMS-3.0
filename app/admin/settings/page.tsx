@@ -32,7 +32,7 @@ import {
   formatISTTime,
 } from "@/lib/recentlyDeleted";
 import { UserProfile } from "@/lib/types";
-import { ALL_AGENT_PAGES, ALL_ADMIN_PAGES, AppPageDef, isPageRestricted } from "@/lib/pageAccess";
+import { ALL_AGENT_PAGES, ALL_DISPENSARY_PAGES, ALL_ADMIN_PAGES, AppPageDef, isPageRestricted } from "@/lib/pageAccess";
 import {
   Settings,
   Image as ImageIcon,
@@ -267,6 +267,8 @@ export default function AdminSettingsPage() {
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
   const [selectedUserEmail, setSelectedUserEmail] = useState<string>("");
   const [selectedRestrictedPages, setSelectedRestrictedPages] = useState<string[]>([]);
+  const [isSelectedTestAccount, setIsSelectedTestAccount] = useState<boolean>(false);
+  const [savingTestAccount, setSavingTestAccount] = useState<boolean>(false);
   const [userSearchTerm, setUserSearchTerm] = useState("");
   const [userRoleFilter, setUserRoleFilter] = useState<"all" | "Agent" | "Dispensary Staff" | "Admin" | "Master Admin">("all");
   const [savingAccess, setSavingAccess] = useState(false);
@@ -965,9 +967,14 @@ export default function AdminSettingsPage() {
     (role: string): string[] => {
       const r = (role || "").toLowerCase().trim();
       if (r.includes("dispensary")) {
-        return ALL_AGENT_PAGES.map((p) => p.path).filter(
-          (path) => !DISPENSARY_DEFAULT_ALLOWED_PATHS.includes(path)
+        const allPaths = Array.from(
+          new Set([
+            ...ALL_AGENT_PAGES.map((p) => p.path),
+            ...ALL_DISPENSARY_PAGES.map((p) => p.path),
+            "/admin/cases",
+          ])
         );
+        return allPaths.filter((path) => !DISPENSARY_DEFAULT_ALLOWED_PATHS.includes(path));
       }
       return [];
     },
@@ -1062,6 +1069,7 @@ export default function AdminSettingsPage() {
     setSelectedUserEmail(norm);
     const target = usersList.find((u) => u.email.toLowerCase().trim() === norm);
     if (!target) return;
+    setIsSelectedTestAccount(Boolean(target.isTestAccount));
     const isDisp = (target.role || "").toLowerCase().includes("dispensary");
     if (isDisp) {
       if (Array.isArray(target.restrictedPages) && target.restrictedPages.length > 0) {
@@ -1132,10 +1140,23 @@ export default function AdminSettingsPage() {
 
   // Applicable pages list for selected user
   const applicablePages: AppPageDef[] = useMemo(() => {
+    const dedupeByPath = (pages: AppPageDef[]) => {
+      const seen = new Set<string>();
+      return pages.filter((p) => {
+        if (seen.has(p.path)) return false;
+        seen.add(p.path);
+        return true;
+      });
+    };
+
     if (!selectedUser) return ALL_AGENT_PAGES;
     const roleStr = (selectedUser.role || "").toLowerCase().trim();
     if (roleStr.includes("admin") || roleStr.includes("master")) {
-      return ALL_ADMIN_PAGES;
+      return dedupeByPath([...ALL_ADMIN_PAGES, ...ALL_AGENT_PAGES, ...ALL_DISPENSARY_PAGES]);
+    }
+    if (roleStr.includes("dispensary")) {
+      const caseHistoryPage = ALL_ADMIN_PAGES.filter((p) => p.path === "/admin/cases");
+      return dedupeByPath([...ALL_DISPENSARY_PAGES, ...caseHistoryPage, ...ALL_AGENT_PAGES]);
     }
     return ALL_AGENT_PAGES;
   }, [selectedUser]);
@@ -1196,6 +1217,7 @@ export default function AdminSettingsPage() {
         doc(db, "users", email),
         {
           restrictedPages: selectedRestrictedPages,
+          isTestAccount: isSelectedTestAccount,
           updatedAt: Date.now(),
         },
         { merge: true }
@@ -1222,6 +1244,42 @@ export default function AdminSettingsPage() {
       toast.error("Failed to save permissions: " + err.message);
     } finally {
       setSavingAccess(false);
+    }
+  };
+
+  // Toggle Test / Sandbox Account mode immediately
+  const handleToggleTestAccount = async () => {
+    if (!selectedUser || !selectedUser.email || isSelectedMasterAdmin) return;
+    const nextVal = !isSelectedTestAccount;
+    setIsSelectedTestAccount(nextVal);
+    setSavingTestAccount(true);
+    try {
+      const email = selectedUser.email.toLowerCase().trim();
+      await setDoc(
+        doc(db, "users", email),
+        {
+          isTestAccount: nextVal,
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+      setUsersList((prev) =>
+        prev.map((u) => (u.email.toLowerCase().trim() === email ? { ...u, isTestAccount: nextVal } : u))
+      );
+      logUserActivity(userProfile?.email, {
+        desc: `${nextVal ? "Enabled" : "Disabled"} Test / Sandbox Mode for ${selectedUser.displayName || email}`,
+        type: "settings",
+      });
+      toast.success(
+        nextVal
+          ? `${selectedUser.displayName || email} is now a Test / Sandbox Account (Test Dispensary bookings & own data only).`
+          : `Test / Sandbox Mode disabled for ${selectedUser.displayName || email}.`
+      );
+    } catch (err: any) {
+      setIsSelectedTestAccount(!nextVal);
+      toast.error("Failed to update Test Account setting: " + (err?.message || "Unknown error"));
+    } finally {
+      setSavingTestAccount(false);
     }
   };
 
@@ -2537,8 +2595,31 @@ export default function AdminSettingsPage() {
                     </div>
                   </div>
 
-                  {/* Summary Access Stats */}
-                  <div className="flex items-center gap-2">
+                  {/* Summary Access Stats + Test/Sandbox Toggle */}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {!isSelectedMasterAdmin && (
+                      <button
+                        type="button"
+                        onClick={handleToggleTestAccount}
+                        disabled={savingTestAccount}
+                        title="Restrict this account to book only at Test Dispensary, view only its own appointments/cases, and skip live Google Sheet sync"
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-2 transition cursor-pointer disabled:opacity-50 ${
+                          isSelectedTestAccount
+                            ? "bg-amber-50 text-amber-800 border-amber-300 shadow-2xs"
+                            : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        <span
+                          className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                            isSelectedTestAccount ? "bg-amber-500 justify-end" : "bg-slate-300 justify-start"
+                          }`}
+                        >
+                          <span className="w-3 h-3 rounded-full bg-white shadow-2xs" />
+                        </span>
+                        <span>Test Mode {isSelectedTestAccount ? "ON" : "OFF"}</span>
+                      </button>
+                    )}
+
                     {isSelectedMasterAdmin ? (
                       <span className="bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5">
                         <Shield className="w-3.5 h-3.5 text-indigo-600" />

@@ -51,6 +51,7 @@ export interface UserProfile {
   avgScore?: number;
   courseProgress?: Record<string, CourseUserProgress>;
   isLocked?: boolean;
+  isTestAccount?: boolean;
   lockedAt?: number;
   lockedUntil?: number;
   failedAttempts?: number;
