@@ -9,35 +9,46 @@ let serverAvailabilityMap = {};
 let isLoadedFromDb = false;
 
 async function loadFromDbIfNeeded() {
-  if (isLoadedFromDb) return;
+  if (isLoadedFromDb && Object.keys(serverAvailabilityMap).length > 0) return;
   try {
     const ctx = await getFirestoreContext();
     if (ctx) {
       if (ctx.type === "admin") {
         const snap = await ctx.db.collection("system_meta").doc("facility_availability").get();
         if (snap.exists) {
-          serverAvailabilityMap = snap.data()?.availability || {};
-          isLoadedFromDb = true;
-          return;
+          const loaded = snap.data()?.availability;
+          if (loaded && typeof loaded === "object") {
+            serverAvailabilityMap = loaded;
+            isLoadedFromDb = true;
+            return;
+          }
         }
+        isLoadedFromDb = true;
+        return;
       } else {
         const { doc, getDoc } = await import("firebase/firestore");
         const snap = await getDoc(doc(ctx.db, "system_meta", "facility_availability"));
         if (snap.exists()) {
-          serverAvailabilityMap = snap.data()?.availability || {};
-          isLoadedFromDb = true;
-          return;
+          const loaded = snap.data()?.availability;
+          if (loaded && typeof loaded === "object") {
+            serverAvailabilityMap = loaded;
+            isLoadedFromDb = true;
+            return;
+          }
         }
+        isLoadedFromDb = true;
+        return;
       }
     }
   } catch (e) {
     console.warn("Could not load facility availability from Firestore:", e.message);
+    // Keep isLoadedFromDb = false so next request retries instead of caching empty {}
   }
-  isLoadedFromDb = true;
 }
 
 export async function GET() {
   await loadFromDbIfNeeded();
+  const hasEntries = Object.keys(serverAvailabilityMap).length > 0;
   return NextResponse.json(
     {
       success: true,
@@ -46,7 +57,9 @@ export async function GET() {
     },
     {
       headers: {
-        "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120",
+        "Cache-Control": hasEntries
+          ? "public, s-maxage=30, stale-while-revalidate=120"
+          : "no-store",
       },
     }
   );
@@ -57,6 +70,15 @@ export async function POST(request) {
     const body = await request.json();
     const map = body?.availability || body || {};
     const shouldReplace = Boolean(body?.replace);
+
+    // Guard against accidental empty overwrites unless explicitly requested
+    if (shouldReplace && Object.keys(map).length === 0 && Object.keys(serverAvailabilityMap).length > 0 && !body?.allowEmpty) {
+      return NextResponse.json({
+        success: true,
+        availability: serverAvailabilityMap,
+        preserved: true,
+      });
+    }
 
     if (shouldReplace) {
       serverAvailabilityMap = { ...map };

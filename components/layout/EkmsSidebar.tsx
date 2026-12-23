@@ -454,9 +454,9 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
       color: "text-amber-600",
     },
     {
-      href: "https://up.ekms.in/",
+      href: "https://uc.ekms.in/",
       label: "UP CCC",
-      domain: "up.ekms.in",
+      domain: "uc.ekms.in",
       icon: Building2,
       imageSrc: "/upccc-logo.png",
       color: "text-emerald-600",

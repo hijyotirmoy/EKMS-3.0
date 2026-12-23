@@ -167,12 +167,14 @@ export default function AdminSettingsPage() {
   const [savingFacilities, setSavingFacilities] = useState(false);
 
   useEffect(() => {
-    fetch("/api/facilities/availability")
+    fetch("/api/facilities/availability", { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
-        if (data?.availability) {
+        if (data?.availability && typeof data.availability === "object" && Object.keys(data.availability).length > 0) {
           setAvailabilityMap(data.availability);
-          saveAllFacilityAvailability(data.availability);
+          try {
+            localStorage.setItem("ekms_facility_availability_v2", JSON.stringify(data.availability));
+          } catch (_) {}
         }
       })
       .catch(() => {});
