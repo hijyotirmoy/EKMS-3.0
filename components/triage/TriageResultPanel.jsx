@@ -858,14 +858,14 @@ export const TriageResultPanel = ({
   const lastTrackedCaseRef = useRef(null);
 
   useEffect(() => {
-    if (isFreshTriage || result?.is_fresh_triage) {
+    const caseRef = propCaseRef || result?.case_ref || result?.case_id || result?.id;
+    if ((isFreshTriage || result?.is_fresh_triage) && !result?.booked_appointment) {
       setBookedStatus(null);
       setForwardedStatus(null);
-      lastTrackedCaseRef.current = propCaseRef || result?.case_ref || result?.case_id || result?.id;
+      lastTrackedCaseRef.current = caseRef;
       return;
     }
 
-    const caseRef = propCaseRef || result?.case_ref || result?.case_id || result?.id;
     if (!caseRef) {
       setBookedStatus(null);
       return;
@@ -895,25 +895,30 @@ export const TriageResultPanel = ({
         } catch (e) {}
       }
       setBookedStatus(null);
-    } else {
-      if (result?.booked_appointment && !bookedStatus) {
-        setBookedStatus(result.booked_appointment);
-      }
+    } else if (result?.booked_appointment) {
+      setBookedStatus(result.booked_appointment);
     }
-  }, [result, propCaseRef, bookedStatus, isFreshTriage, callerIntake?.phone]);
+  }, [result, propCaseRef, isFreshTriage, callerIntake?.phone]);
 
   useEffect(() => {
     const handleCaseBooked = (e) => {
       const detail = e.detail;
-      const caseRef = result?.case_ref || result?.case_id || result?.id;
-      if (detail && (!detail.case_ref || !caseRef || detail.case_ref === caseRef)) {
+      const caseRef = propCaseRef || result?.case_ref || result?.case_id || result?.id;
+      if (detail && detail.appointment && (!detail.case_ref || !caseRef || detail.case_ref === caseRef)) {
+        if (result) {
+          result.booked_appointment = detail.appointment;
+          result.is_fresh_triage = false;
+        }
         setBookedStatus(detail.appointment);
       }
     };
     const handleCaseCancelled = (e) => {
       const detail = e.detail;
-      const caseRef = result?.case_ref || result?.case_id || result?.id;
-      if (detail && (!detail.case_ref || !caseRef || detail.case_ref === caseRef)) {
+      const caseRef = propCaseRef || result?.case_ref || result?.case_id || result?.id;
+      if (!detail || !detail.case_ref || !caseRef || detail.case_ref === caseRef) {
+        if (result) {
+          result.booked_appointment = null;
+        }
         setBookedStatus(null);
       }
     };
@@ -923,7 +928,7 @@ export const TriageResultPanel = ({
       window.removeEventListener("CASE_APPOINTMENT_BOOKED", handleCaseBooked);
       window.removeEventListener("CASE_APPOINTMENT_CANCELLED", handleCaseCancelled);
     };
-  }, [result]);
+  }, [result, propCaseRef]);
 
   const forwardedDirectiveId = useMemo(() => {
     if (forwardedStatus?.directiveId && ACTION_DIRECTIVES[forwardedStatus.directiveId]) {
@@ -2449,11 +2454,11 @@ export const TriageResultPanel = ({
                                 e.stopPropagation();
                                 handleCardAction(f, "book");
                               }}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-600 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-bold transition cursor-pointer shadow-xs active:scale-95 whitespace-nowrap"
-                              title={`Modify appointment booking for ${f.name}`}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-bold transition cursor-pointer shadow-xs active:scale-95 whitespace-nowrap"
+                              title={`Manage appointment booking for ${f.name}`}
                             >
                               <Edit3 className="h-3.5 w-3.5" />
-                              <span>Modify Booking</span>
+                              <span>Manage Booking</span>
                             </button>
                           ) : (
                             <button
