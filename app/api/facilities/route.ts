@@ -10,7 +10,14 @@ export async function GET() {
     if (!list || list.length === 0) {
       list = await getFacilities();
     }
-    return NextResponse.json({ success: true, count: list.length, facilities: list });
+    return NextResponse.json(
+      { success: true, count: list.length, facilities: list },
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
+        },
+      }
+    );
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err?.message, facilities: [] }, { status: 500 });
   }

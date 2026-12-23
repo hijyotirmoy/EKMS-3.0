@@ -38,11 +38,18 @@ async function loadFromDbIfNeeded() {
 
 export async function GET() {
   await loadFromDbIfNeeded();
-  return NextResponse.json({
-    success: true,
-    availability: serverAvailabilityMap,
-    updatedAt: Date.now(),
-  });
+  return NextResponse.json(
+    {
+      success: true,
+      availability: serverAvailabilityMap,
+      updatedAt: Date.now(),
+    },
+    {
+      headers: {
+        "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120",
+      },
+    }
+  );
 }
 
 export async function POST(request) {

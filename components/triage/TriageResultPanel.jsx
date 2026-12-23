@@ -1162,7 +1162,11 @@ export const TriageResultPanel = ({
     if (!f || !f.name) return false;
     const bookedName = (
       bookedStatus?.facilityName ||
+      bookedStatus?.dispensaryName ||
+      bookedStatus?.facilityShortName ||
       result?.booked_appointment?.facilityName ||
+      result?.booked_appointment?.dispensaryName ||
+      result?.booked_appointment?.facilityShortName ||
       ""
     ).toLowerCase().trim();
     if (!bookedName) return false;
@@ -2347,7 +2351,11 @@ export const TriageResultPanel = ({
                   result?.forwarded_to;
                 const lockedBookedTarget =
                   bookedStatus?.facilityName ||
-                  result?.booked_appointment?.facilityName;
+                  bookedStatus?.dispensaryName ||
+                  bookedStatus?.facilityShortName ||
+                  result?.booked_appointment?.facilityName ||
+                  result?.booked_appointment?.dispensaryName ||
+                  result?.booked_appointment?.facilityShortName;
 
                 const isForwardedTo104Or108 = Boolean(
                   lockedForwardTarget &&

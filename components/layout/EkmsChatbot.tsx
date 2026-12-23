@@ -125,7 +125,7 @@ export default function EkmsChatbot() {
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center bg-white p-0.5 border border-slate-700 shadow-xs shrink-0">
                 <img
-                  src="/animation-gif.gif"
+                  src="/ai-logo.png"
                   alt="EKMS AI"
                   className="w-full h-full object-contain"
                 />
@@ -169,7 +169,7 @@ export default function EkmsChatbot() {
           ) : (
             <div className="w-full h-full rounded-full overflow-hidden flex items-center justify-center bg-white">
               <img
-                src="/animation-gif.gif"
+                src="/ai-logo.png"
                 alt="EKMS AI"
                 className="w-full h-full object-contain"
               />

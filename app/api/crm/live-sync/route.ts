@@ -11,9 +11,12 @@ export const revalidate = 0;
 // - `crm:<crmUser>` (Dhwani CRM user pairing)
 // - `anonymous:recent` (Fallback for legacy un-tagged bookmarklets, short TTL)
 const targetedSyncStore = new Map();
+let lastCleanupAt = 0;
 
 function cleanupStaleRecords() {
   const now = Date.now();
+  if (now - lastCleanupAt < 30000) return;
+  lastCleanupAt = now;
   for (const [key, value] of Array.from(targetedSyncStore.entries())) {
     const maxAge = 5 * 60 * 1000; // 5 minutes TTL
     if (now - ((value as any)?.timestamp || 0) > maxAge) {

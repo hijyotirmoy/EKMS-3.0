@@ -61,10 +61,7 @@ export default function AppUpdateBanner() {
   // Check version from dynamic API endpoint
   const checkVersion = useCallback(async () => {
     try {
-      const res = await fetch(`/api/version?_t=${Date.now()}`, {
-        cache: "no-store",
-        headers: { Pragma: "no-cache", "Cache-Control": "no-cache" },
-      });
+      const res = await fetch("/api/version");
       if (res.ok) {
         const data = await res.json();
         const latestVer = cleanVersion(data.version);
@@ -91,13 +88,24 @@ export default function AppUpdateBanner() {
   }, []);
 
   useEffect(() => {
+    let lastCheckedAt = Date.now();
     checkVersion();
 
-    const interval = setInterval(checkVersion, 60000);
+    // Poll every 5 minutes only when tab is visible
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        lastCheckedAt = Date.now();
+        checkVersion();
+      }
+    }, 300000);
 
     const onFocusOrVisible = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") {
-        checkVersion();
+        const now = Date.now();
+        if (now - lastCheckedAt > 120000) {
+          lastCheckedAt = now;
+          checkVersion();
+        }
       }
     };
     window.addEventListener("focus", onFocusOrVisible);

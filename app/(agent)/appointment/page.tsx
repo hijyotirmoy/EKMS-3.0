@@ -1280,8 +1280,10 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
     loadAppointments();
 
     const pollInterval = setInterval(() => {
-      loadAppointments(false);
-    }, 30000);
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        loadAppointments(false);
+      }
+    }, 120000);
 
     return () => {
       unsubBooking?.();

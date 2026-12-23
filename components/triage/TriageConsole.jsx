@@ -622,12 +622,18 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
 
   useEffect(() => {
     checkCrmSync();
-    // Ultra-fast 350ms polling for instant 1-click sync
-    const interval = setInterval(checkCrmSync, 350);
+    // Poll every 3s ONLY while tab is visible (cuts Vercel /api/crm/live-sync requests by ~90%)
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        checkCrmSync();
+      }
+    }, 3000);
 
     // Immediate 0ms check on tab focus or visibility change
     const onFocus = () => {
-      checkCrmSync();
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        checkCrmSync();
+      }
     };
     window.addEventListener("focus", onFocus);
     window.addEventListener("pageshow", onFocus);
