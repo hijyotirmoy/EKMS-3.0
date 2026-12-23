@@ -19,8 +19,8 @@ const nextConfig = {
   async headers() {
     const isProd = process.env.NODE_ENV === "production";
     const scriptSrc = isProd
-      ? "'self' 'unsafe-inline' https://apis.google.com https://*.googleapis.com https://*.gstatic.com"
-      : "'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://*.googleapis.com https://*.gstatic.com";
+      ? "'self' 'unsafe-inline' https://apis.google.com https://*.googleapis.com https://*.gstatic.com https://www.googletagmanager.com"
+      : "'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://*.googleapis.com https://*.gstatic.com https://www.googletagmanager.com";
 
     return [
       {
