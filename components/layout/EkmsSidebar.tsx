@@ -453,6 +453,14 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
       imageSrc: "/dpd-logo.png",
       color: "text-amber-600",
     },
+    {
+      href: "https://up.ekms.in/",
+      label: "UP CCC",
+      domain: "up.ekms.in",
+      icon: Building2,
+      imageSrc: "/upccc-logo.png",
+      color: "text-emerald-600",
+    },
   ];
 
   // Mini sidebar items

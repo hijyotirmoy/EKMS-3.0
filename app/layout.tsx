@@ -24,12 +24,14 @@ export const viewport: Viewport = {
   themeColor: "#2563eb",
 };
 
+const isUatEnv = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID === "ekms-uta";
+
 export const metadata: Metadata = {
-  title: "Home",
+  title: isUatEnv ? "EKMS UAT" : "Home",
   description:
     "Enterprise knowledge base, assessment platform, and appointment booking portal for ESIC insurance agents.",
   icons: {
-    icon: "/favicon.ico",
+    icon: isUatEnv ? "/ekms-uat-logo.png" : "/favicon.ico",
   },
 };
 
