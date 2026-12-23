@@ -2,10 +2,11 @@
 
 import React, { createContext, useContext, useEffect, useState, ReactNode } from "react";
 import { User, onAuthStateChanged, signInWithEmailAndPassword, signOut as fbSignOut } from "firebase/auth";
-import { doc, getDoc, setDoc, updateDoc, onSnapshot, arrayUnion, increment, collection, query, where, getDocs } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc, deleteField, onSnapshot, arrayUnion, increment, collection, query, where, getDocs } from "firebase/firestore";
 import { auth, db, logsDb } from "@/lib/firebase";
 import { UserProfile, UserRole, SystemStatus } from "@/lib/types";
 import { logUserActivity } from "@/lib/activityLogger";
+import { hashPassword, verifyPasswordHash } from "@/lib/authSecurity";
 
 interface AuthContextType {
   user: User | null;
@@ -378,7 +379,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const uSnap = await getDoc(userDocRef);
         const uData = uSnap.exists() ? uSnap.data() : null;
-        if (uData?.password && uData.password === pass) {
+        const matchesHash = uData?.passwordHash ? await verifyPasswordHash(pass, uData.passwordHash) : false;
+        const matchesLegacyPlain = Boolean(uData?.password && uData.password === pass);
+        if (matchesHash || matchesLegacyPlain) {
           const { getSecondaryAuth } = await import("@/lib/firebase");
           const { createUserWithEmailAndPassword, updatePassword: updateAuthPassword } = await import("firebase/auth");
           const secAuth = getSecondaryAuth();
@@ -560,22 +563,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const docId = `${cleanEmail}_${today}`;
         const userName = profile?.displayName || profile?.name || currentUser.displayName || cleanEmail.split("@")[0];
 
+        const userUpdatePayload: Record<string, any> = {
+          failedAttempts: 0,
+          isLocked: false,
+          lockedUntil: null,
+          lockReason: null,
+          lastLogin: now,
+          lastActive: now,
+          isOnline: true,
+        };
+        if ((profile as any)?.password || !(profile as any)?.passwordHash) {
+          userUpdatePayload.passwordHash = await hashPassword(pass);
+          userUpdatePayload.password = deleteField();
+        }
+
         const [snap] = await Promise.all([
           getDoc(doc(logsDb, "daily_activity", docId)),
           setDoc(doc(db, "security_locks", cleanEmail), { isLocked: false, failedAttempts: 0, lockedUntil: null }, { merge: true }).catch(() => {}),
-          setDoc(
-            userDocRef,
-            {
-              failedAttempts: 0,
-              isLocked: false,
-              lockedUntil: null,
-              lockReason: null,
-              lastLogin: now,
-              lastActive: now,
-              isOnline: true,
-            },
-            { merge: true }
-          ).catch(() => {}),
+          setDoc(userDocRef, userUpdatePayload, { merge: true }).catch(() => {}),
         ]);
 
         if (!snap.exists()) {
@@ -666,6 +671,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUserProfile(null);
     if (typeof window !== "undefined") {
       try {
+        const sensitivePrefixes = [
+          "ekms_appt_",
+          "ekms_forwarded_",
+          "ekms_active_",
+          "ekms_deleted_",
+          "ekms_cache_",
+          "ekms_main_ai_chat_session",
+          "crm_",
+        ];
+        [localStorage, sessionStorage].forEach((store) => {
+          const keysToRemove: string[] = [];
+          for (let i = 0; i < store.length; i++) {
+            const k = store.key(i);
+            if (k && sensitivePrefixes.some((p) => k.startsWith(p))) {
+              keysToRemove.push(k);
+            }
+          }
+          keysToRemove.forEach((k) => store.removeItem(k));
+        });
         localStorage.removeItem("ekms_active_agent");
         sessionStorage.removeItem("ekms_active_agent");
         localStorage.removeItem("ekms_auth_agent");

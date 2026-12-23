@@ -80,6 +80,7 @@ import {
   setCachedDoctors,
   getCachedDoctorAvailability,
   setCachedDoctorAvailability,
+  stripAppointmentPii,
 } from "@/lib/clientCache";
 import { broadcastEvent, subscribeToSync } from "@/lib/broadcastSync";
 import { unrecordDeletedCase, formatAgentDisplayName, logUserActivity } from "@/lib/activityLogger";
@@ -1703,7 +1704,7 @@ ${historySection}`;
         };
         setBookedAppointment(alignedBooking);
         try {
-          localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(alignedBooking));
+          localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(stripAppointmentPii(alignedBooking)));
         } catch (e) {}
         broadcastEvent("CASE_APPOINTMENT_BOOKED", {
           case_ref: caseRef,
@@ -2093,7 +2094,7 @@ ${historySection}`;
         };
         setBookedAppointment(aligned);
         try {
-          localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(aligned));
+          localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(stripAppointmentPii(aligned)));
         } catch (e) {}
         broadcastEvent("CASE_APPOINTMENT_BOOKED", {
           case_ref: caseRef,
@@ -2307,7 +2308,7 @@ ${historySection}`;
       };
       setBookedAppointment(updated);
       try {
-        localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(updated));
+        localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(stripAppointmentPii(updated)));
       } catch (e) {}
       broadcastEvent("CASE_APPOINTMENT_BOOKED", {
         case_ref: caseRef,
@@ -3128,7 +3129,7 @@ ${historySection}`;
       }
 
       try {
-        localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(newBooking));
+        localStorage.setItem(`ekms_appt_${caseRef}`, JSON.stringify(stripAppointmentPii(newBooking)));
         if (result) {
           result.booked_appointment = newBooking;
           result.reference_no = unifiedReferenceNo;
@@ -3161,22 +3162,28 @@ ${historySection}`;
       const syncTasks = [];
       if (sendSmsNotification && newBooking.patientPhone) {
         syncTasks.push(
-          fetch("/api/sms/send", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              phone: newBooking.patientPhone,
-              patientName: newBooking.patientName,
-              tokenNo: unifiedReferenceNo,
-              dispensary: resolvedFacilityName,
-              date: apptDate,
-              timeSlot: activeSlotToBook,
-              sentBy: activeAgentName,
-              sentByEmail: candidateEmail,
-              latitude: selectedFacility?.latitude ?? selectedFacility?.lat ?? null,
-              longitude: selectedFacility?.longitude ?? selectedFacility?.lng ?? null,
-            }),
-          })
+          (async () => {
+            const idToken = await auth?.currentUser?.getIdToken?.().catch(() => null);
+            return fetch("/api/sms/send", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+              },
+              body: JSON.stringify({
+                phone: newBooking.patientPhone,
+                patientName: newBooking.patientName,
+                tokenNo: unifiedReferenceNo,
+                dispensary: resolvedFacilityName,
+                date: apptDate,
+                timeSlot: activeSlotToBook,
+                sentBy: activeAgentName,
+                sentByEmail: candidateEmail,
+                latitude: selectedFacility?.latitude ?? selectedFacility?.lat ?? null,
+                longitude: selectedFacility?.longitude ?? selectedFacility?.lng ?? null,
+              }),
+            });
+          })()
             .then(async (r) => {
               const data = await r.json().catch(() => ({}));
               if (!r.ok || !data?.success) {

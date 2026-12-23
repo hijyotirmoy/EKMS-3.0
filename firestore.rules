@@ -26,6 +26,28 @@ service cloud.firestore {
              request.auth.token.email.lower() == email.lower();
     }
 
+    // Helper: Fetch current user's Firestore profile safely
+    function hasUserDoc() {
+      return request.auth != null &&
+             request.auth.token.email != null &&
+             exists(/databases/$(database)/documents/users/$(request.auth.token.email.lower()));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.token.email.lower())).data;
+    }
+
+    function isDispensaryStaff() {
+      return hasUserDoc() && (
+        userDoc().role in ["Dispensary", "Dispensary Staff"] ||
+        ('dispensaryName' in userDoc() && userDoc().dispensaryName != "")
+      );
+    }
+
+    function isAgent() {
+      return hasUserDoc() && userDoc().role == "Agent";
+    }
+
     // 1. Notifications: Authenticated users can read and mark read; only admins create or delete
     match /notifications/{document=**} {
       allow read: if request.auth != null;
@@ -63,16 +85,19 @@ service cloud.firestore {
     // 5. User Profiles: Prevent self-promotion to Admin/Master Admin or altering restricted pages
     match /users/{email} {
       allow read: if request.auth != null;
-      // Only admins can create admin users; self-provisioning is strictly forced to "Agent"
+      // Only admins can create admin/test users; self-provisioning is strictly forced to "Agent"
       allow create: if isAdmin() || (
         isSelf(email) && 
         (!('role' in request.resource.data) || request.resource.data.role == "Agent") &&
+        (!('isTestAccount' in request.resource.data) || request.resource.data.isTestAccount == false) &&
         (!('restrictedPages' in request.resource.data) || request.resource.data.restrictedPages.size() == 0)
       );
-      // Self update cannot modify role or restrictedPages
+      // Self update cannot modify role, restrictedPages, isTestAccount, or dispensary assignment
       allow update: if isAdmin() || (
         isSelf(email) && 
-        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'restrictedPages']))
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role', 'restrictedPages', 'isTestAccount', 'dispensaryName', 'dispensaryId', 'dispensaryRole'
+        ]))
       );
       // Master Admins cannot be deleted by standard Admins
       allow delete: if isMasterAdmin() || (isAdmin() && resource.data.role != "Master Admin");
@@ -125,31 +150,43 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
     
-    // 11. Verification Bookings & Reschedule Logs
+    // 11. Verification Bookings & Reschedule Logs (Verified Roles Only; Delete Admin Only)
     match /bookings/{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, create, update: if isAdmin() || isAgent() || isDispensaryStaff();
+      allow delete: if isAdmin();
     }
     match /rescheduleLogs/{logId} {
-      allow read, write: if request.auth != null;
+      allow read, create, update: if isAdmin() || isAgent() || isDispensaryStaff();
+      allow delete: if isAdmin();
     }
 
-    // 12. Dispensary Appointments & Clinical Cases (Authenticated Staff/Agents Only)
+    // 12. Dispensary Appointments & Clinical Cases (Strict Role Enforcement)
+    // - Only Admin, Agent, and Dispensary Staff can read/update appointments
+    // - Only Admin and Agent can create appointments
+    // - Only Admin / Master Admin can delete appointments or cases
+    // - Only Admin and Agent can read/write triage cases & caller history
     match /dispensary_appointments/{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, update: if isAdmin() || isAgent() || isDispensaryStaff();
+      allow create: if isAdmin() || isAgent();
+      allow delete: if isAdmin();
     }
     match /cases/{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, create, update: if isAdmin() || isAgent();
+      allow delete: if isAdmin();
     }
     match /caller_history/{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, create, update: if isAdmin() || isAgent();
+      allow delete: if isAdmin();
     }
     match /appointments/{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, update: if isAdmin() || isAgent() || isDispensaryStaff();
+      allow create: if isAdmin() || isAgent();
+      allow delete: if isAdmin();
     }
 
-    // 13. Sequence Counters for Appointments & Cases
+    // 13. Sequence Counters for Appointments & Cases (Authenticated Only)
     match /counters/{document=**} {
-      allow read, write: if true;
+      allow read, write: if request.auth != null;
     }
   }
 }

@@ -18,73 +18,10 @@ export default function NativeNotificationSync() {
   useEffect(() => {
     if (NOTIFICATIONS_PAUSED || typeof window === "undefined") return;
 
-    let cleanupListener: (() => void) | null = null;
-
-    const setupCapacitor = async () => {
-      try {
-        const { Capacitor } = await import("@capacitor/core");
-        const isNative = Capacitor.isNativePlatform();
-
-        if (isNative) {
-          const { LocalNotifications } = await import("@capacitor/local-notifications");
-
-          // Request permission on Android 13+
-          if (!hasRequestedPermission.current) {
-            hasRequestedPermission.current = true;
-            const status = await LocalNotifications.checkPermissions();
-            if (status.display !== "granted") {
-              await LocalNotifications.requestPermissions();
-            }
-
-            // Create high-priority notification channel with vibration and sound
-            try {
-              await LocalNotifications.createChannel({
-                id: "ekms_notifications",
-                name: "EKMS Alerts",
-                description: "Personalized role-based alerts for EKMS",
-                importance: 5,
-                visibility: 1,
-                vibration: true,
-                sound: "beep.wav",
-              });
-            } catch (e) {
-              console.warn("Could not create notification channel:", e);
-            }
-          }
-
-          // Handle notification click action
-          const actionListener = await LocalNotifications.addListener(
-            "localNotificationActionPerformed",
-            (notificationAction) => {
-              const extra = notificationAction.notification.extra;
-              if (extra?.link) {
-                router.push(extra.link);
-              } else {
-                window.dispatchEvent(new CustomEvent("ekms-open-notification-drawer"));
-              }
-            }
-          );
-
-          cleanupListener = () => {
-            actionListener.remove();
-          };
-        } else if ("Notification" in window && Notification.permission === "default") {
-          // In desktop or mobile browser, request browser notification permission
-          try {
-            await Notification.requestPermission();
-          } catch (e) {}
-        }
-      } catch (err) {
-        console.warn("Capacitor notification init error:", err);
-      }
-    };
-
-    setupCapacitor();
-
-    return () => {
-      if (cleanupListener) cleanupListener();
-    };
-  }, [router]);
+    if ("Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+  }, []);
 
   // Real-time Firestore notification listener for role-based & user-based push
   useEffect(() => {
@@ -120,17 +57,6 @@ export default function NativeNotificationSync() {
 
           const userRole = (userProfile?.role || (user ? "Agent" : "guest")).toLowerCase().trim();
           const isUserAdmin = isAdmin || userRole.includes("admin") || userRole.includes("master");
-
-          let isNative = false;
-          let LocalNotifications: any = null;
-
-          try {
-            const cap = await import("@capacitor/core");
-            isNative = cap.Capacitor.isNativePlatform();
-            if (isNative) {
-              LocalNotifications = (await import("@capacitor/local-notifications")).LocalNotifications;
-            }
-          } catch (e) {}
 
           for (const docChange of snapshot.docChanges()) {
             if (docChange.type === "added" || docChange.type === "modified") {
@@ -176,32 +102,11 @@ export default function NativeNotificationSync() {
                 continue;
               }
 
-              // Fire native Android notification in system notification bar
               const notifTitle = item.title || "EKMS Notification";
               const notifBody = item.message || "You have a new update in EKMS.";
 
-              if (isNative && LocalNotifications) {
-                const notifId = Math.abs(
-                  item.id.split("").reduce((acc, char) => (acc << 5) - acc + char.charCodeAt(0), 0)
-                ) % 2147483647;
-
-                await LocalNotifications.schedule({
-                  notifications: [
-                    {
-                      id: notifId,
-                      title: notifTitle,
-                      body: notifBody,
-                      channelId: "ekms_notifications",
-                      sound: "beep.wav",
-                      extra: {
-                        id: item.id,
-                        link: item.link || null,
-                      },
-                    },
-                  ],
-                });
-              } else if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
-                // Browser notification fallback
+              if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+                // Browser notification
                 try {
                   const n = new Notification(notifTitle, {
                     body: notifBody,

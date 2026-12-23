@@ -360,41 +360,6 @@ export async function POST(request: NextRequest) {
       tokenNo,
     }).catch((e) => console.warn("Failed to dispatch dispensary booking notification:", e));
 
-    // Optional direct sync to Google Sheets ONLY for external API clients
-    // (EKMS Triage already executes dedicated deduplicated sync via recordAppointmentBookingToSheet)
-    if (!body._skipSheetWebhook && body.source !== "EKMS Triage") {
-      try {
-        const defaultWebhook =
-          "https://script.google.com/macros/s/AKfycbzzk3DPzW9urW_i350_Kq5Sm1rPw9pcha6pEafuTowHH1Vcbl08vRxWX89qnlJgTjQP6w/exec";
-        const webhookUrl =
-          process.env.GOOGLE_SHEETS_WEBHOOK_URL ||
-          process.env.NEXT_PUBLIC_GOOGLE_SHEETS_WEBHOOK_URL ||
-          defaultWebhook;
-        fetch(webhookUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          redirect: "follow",
-          signal: AbortSignal.timeout(15000),
-          body: JSON.stringify({
-            record_type: "Booking Done",
-            case_id: body.case_ref || body.caseId || "",
-            booking_ref_id: tokenNo,
-            reference_id: tokenNo,
-            name: patientName,
-            phone_no: phone,
-            ip_no: ipNumber,
-            date_time: `${appointmentDate} ${appointmentPayload.timeSlot || ""}`.trim(),
-            dispensary_name: dispensaryName,
-            agent_name: appointmentPayload.bookedByName || "Triage Desk",
-            chief_complaint: appointmentPayload.chiefComplaint || appointmentPayload.purpose || "",
-            status: "Booking Confirmed",
-            action: "append",
-            is_new_booking: true,
-          }),
-        }).catch((e) => console.warn("Google Sheet webhook booking notice:", e.message));
-      } catch (_) {}
-    }
-
     return NextResponse.json(
       {
         success: true,

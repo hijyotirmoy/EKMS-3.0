@@ -7,11 +7,13 @@ import {
   doc,
   setDoc,
   deleteDoc,
+  deleteField,
   getDocs,
   writeBatch,
 } from "firebase/firestore";
 import { createUserWithEmailAndPassword, sendPasswordResetEmail, signInWithEmailAndPassword } from "firebase/auth";
 import { auth, db, getSecondaryAuth } from "@/lib/firebase";
+import { hashPassword } from "@/lib/authSecurity";
 import { getOrFetchCollection, touchMetadata } from "@/lib/cache";
 import { invalidateStaffDirectory } from "@/lib/useStaffDirectory";
 import { useAuth } from "@/context/AuthContext";
@@ -296,7 +298,7 @@ export default function AdminTeamsPage() {
           createdAt: Date.now(),
           orgTier: "unassigned",
           mustChangePassword: true,
-          password: initialPass,
+          passwordHash: await hashPassword(initialPass),
           passwordUpdatedAt: Date.now(),
         });
 
@@ -351,7 +353,8 @@ export default function AdminTeamsPage() {
 
         const newPass = formPassword.trim();
         if (newPass) {
-          updatePayload.password = newPass;
+          updatePayload.passwordHash = await hashPassword(newPass);
+          updatePayload.password = deleteField();
           updatePayload.passwordUpdatedAt = Date.now();
           updatePayload.mustChangePassword = false;
 

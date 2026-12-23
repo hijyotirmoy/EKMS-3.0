@@ -4,7 +4,7 @@ import React, { useEffect, useState, useMemo, useCallback } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
 import { collection, onSnapshot, query, orderBy, limit } from "firebase/firestore";
-import { logsDb } from "@/lib/firebase";
+import { auth, logsDb } from "@/lib/firebase";
 import {
   MessageSquare,
   CheckCircle2,
@@ -71,7 +71,11 @@ export default function SmsStatusPage() {
   const fetchLogs = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     try {
-      const res = await fetch("/api/sms/send", { cache: "no-store" });
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+      const res = await fetch("/api/sms/send", {
+        cache: "no-store",
+        headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      });
       const data = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(data.logs)) {
         setLogs(data.logs);
@@ -190,7 +194,11 @@ export default function SmsStatusPage() {
 
     setDeletingId(id);
     try {
-      const res = await fetch(`/api/sms/send?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+      const res = await fetch(`/api/sms/send?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      });
       if (res.ok) {
         setLogs((prev) => prev.filter((l) => l.id !== id));
         setSelectedIds((prev) => {
@@ -222,9 +230,13 @@ export default function SmsStatusPage() {
 
     setClearing(true);
     try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
       const res = await fetch("/api/sms/send", {
         method: "DELETE",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
         body: JSON.stringify({ ids }),
       });
       if (res.ok) {
@@ -254,7 +266,11 @@ export default function SmsStatusPage() {
 
     setClearing(true);
     try {
-      const res = await fetch("/api/sms/send", { method: "DELETE" });
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+      const res = await fetch("/api/sms/send", {
+        method: "DELETE",
+        headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      });
       if (res.ok) {
         setLogs([]);
         setSelectedIds(new Set());

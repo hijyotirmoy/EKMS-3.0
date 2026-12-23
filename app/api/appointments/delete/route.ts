@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { doc, deleteDoc, getDocs, getDoc, setDoc, query, collection, where } from "firebase/firestore";
 import { getFirestoreDb, getBookingDb, getOldBookingDb, getCrmFirestoreDb } from "@/lib/firebase";
+import { verifyFirebaseIdToken } from "@/lib/serverAuth";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -39,7 +40,7 @@ function getCorsHeaders(request: Request) {
  * Requires an authenticated user session (Firebase Bearer token) or valid internal admin secret.
  * Rejects any unauthenticated bots, scripts, or unauthorized third-party requests.
  */
-function isAuthorizedRequest(request: Request): boolean {
+async function isAuthorizedRequest(request: Request): Promise<boolean> {
   const authHeader = request.headers.get("authorization") || "";
   const adminKey = request.headers.get("x-admin-key") || request.headers.get("x-api-key") || "";
   const expectedKey = process.env.EKMS_ADMIN_DELETE_KEY || "ekms-admin-sec-sync";
@@ -49,22 +50,13 @@ function isAuthorizedRequest(request: Request): boolean {
     return true;
   }
 
-  // 2. Valid Bearer Token (Firebase ID token from authenticated user)
-  if (authHeader.startsWith("Bearer ") && authHeader.slice(7).trim().length > 20) {
-    return true;
-  }
-
-  // 3. Same-origin request from active browser session with admin header or auth
-  const origin = request.headers.get("origin") || "";
-  const host = request.headers.get("host") || "";
-  const referer = request.headers.get("referer") || "";
-
-  const isSameOrigin =
-    (origin && (origin.includes(host) || origin.includes("localhost") || origin.includes("ekms.in"))) ||
-    (referer && (referer.includes(host) || referer.includes("localhost") || referer.includes("ekms.in")));
-
-  if (isSameOrigin && (adminKey || authHeader)) {
-    return true;
+  // 2. Cryptographically verified Firebase ID token from authenticated user
+  if (authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice(7).trim();
+    const verifiedUser = await verifyFirebaseIdToken(token);
+    if (verifiedUser) {
+      return true;
+    }
   }
 
   return false;
@@ -81,7 +73,7 @@ async function handleDelete(request: Request) {
   const corsHeaders = getCorsHeaders(request);
 
   // 1. Security Guard: Verify Authentication / Authorization
-  if (!isAuthorizedRequest(request)) {
+  if (!(await isAuthorizedRequest(request))) {
     return NextResponse.json(
       {
         success: false,

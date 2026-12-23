@@ -595,28 +595,6 @@ export function BulkUploadModal({
           )
         );
 
-        // Log and sync to Google Sheets
-        fetch("/api/google-sheets/record", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            timestamp: payload.bookedAt,
-            record_type: "Booking Done",
-            case_id: "",
-            booking_ref_id: payload.tokenNo,
-            reference_id: payload.tokenNo,
-            caller_id: payload.callerId || "",
-            name: payload.patientName,
-            phone_no: payload.phone,
-            ip_no: payload.ipNumber,
-            date_time: `${payload.date} ${payload.timeSlot}`.trim(),
-            dispensary_name: payload.dispensaryName,
-            agent_name: payload.bookedByName,
-            chief_complaint: payload.chiefComplaint,
-            status: payload.status === "completed" ? "Completed" : "Booking Confirmed",
-          }),
-        }).catch(() => {});
-
         successCount++;
       } catch (err: any) {
         errors.push(`Row ${row.rowNum} (${row.patientName}): ${err.message}`);

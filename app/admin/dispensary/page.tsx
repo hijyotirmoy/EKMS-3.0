@@ -7,12 +7,14 @@ import {
   doc,
   setDoc,
   deleteDoc,
+  deleteField,
   getDocs,
   query,
   where,
 } from "firebase/firestore";
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
 import { db, getSecondaryAuth } from "@/lib/firebase";
+import { hashPassword } from "@/lib/authSecurity";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
 import { UserProfile, DispensaryAccount } from "@/lib/types";
@@ -280,7 +282,7 @@ export default function ManageDispensaryPage() {
           restrictedPages: formRestrictedPages,
           createdAt: Date.now(),
           mustChangePassword: true,
-          password: finalPassword,
+          passwordHash: await hashPassword(finalPassword),
           passwordUpdatedAt: Date.now(),
         };
 
@@ -328,7 +330,8 @@ export default function ManageDispensaryPage() {
 
         const newPass = formPassword.trim();
         if (newPass) {
-          updatePayload.password = newPass;
+          updatePayload.passwordHash = await hashPassword(newPass);
+          updatePayload.password = deleteField();
           updatePayload.passwordUpdatedAt = Date.now();
           updatePayload.mustChangePassword = false;
 
