@@ -15,8 +15,9 @@ import {
   clearAllSystemAuditLogs,
 } from "@/lib/activityLogger";
 import {
+  FACILITY_AVAILABILITY_KEY,
   getFacilityAvailabilityMap,
-  saveAllFacilityAvailability,
+  updateFacilityAvailabilityKeys,
   isFacilityAccepting,
   normalizeFacilityKey,
 } from "@/lib/facilityAvailability";
@@ -697,40 +698,48 @@ export default function AdminSettingsPage() {
   const handleToggleFacility = (facility: any) => {
     const current = isFacilityAccepting(facility, availabilityMap);
     const next = !current;
-    const newMap = { ...availabilityMap };
+    const deltaMap: Record<string, boolean> = {};
     const key = normalizeFacilityKey(facility);
-    newMap[key] = next;
+    if (key) deltaMap[key] = next;
     if (facility.name) {
-      newMap[facility.name.toLowerCase().trim()] = next;
-      newMap[facility.name] = next;
+      deltaMap[facility.name.toLowerCase().trim()] = next;
+      deltaMap[facility.name] = next;
     }
-    setAvailabilityMap(newMap);
-    saveAllFacilityAvailability(newMap);
+    setAvailabilityMap((prev) => ({ ...prev, ...deltaMap }));
+    updateFacilityAvailabilityKeys(deltaMap);
   };
 
   const handleBulkSetAvailability = (enableAll: boolean) => {
-    const newMap = { ...availabilityMap };
+    const deltaMap: Record<string, boolean> = {};
     filteredFacilities.forEach((f) => {
       const key = normalizeFacilityKey(f);
-      newMap[key] = enableAll;
+      if (key) deltaMap[key] = enableAll;
       if (f.name) {
-        newMap[f.name.toLowerCase().trim()] = enableAll;
-        newMap[f.name] = enableAll;
+        deltaMap[f.name.toLowerCase().trim()] = enableAll;
+        deltaMap[f.name] = enableAll;
       }
     });
-    setAvailabilityMap(newMap);
-    saveAllFacilityAvailability(newMap);
+    setAvailabilityMap((prev) => ({ ...prev, ...deltaMap }));
+    updateFacilityAvailabilityKeys(deltaMap);
     toast.success(enableAll ? "All filtered facilities enabled" : "All filtered facilities disabled");
   };
 
   const handleSaveFacilityAvailability = async () => {
+    if (Object.keys(availabilityMap).length === 0) {
+      toast.info("Facility availability is still loading.");
+      return;
+    }
     setSavingFacilities(true);
     try {
-      saveAllFacilityAvailability(availabilityMap);
+      try {
+        localStorage.setItem(FACILITY_AVAILABILITY_KEY, JSON.stringify(availabilityMap));
+      } catch (_) {}
+      window.dispatchEvent(new CustomEvent("facility_availability_change", { detail: availabilityMap }));
+
       const res = await fetch("/api/facilities/availability", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ replace: true, availability: availabilityMap }),
+        body: JSON.stringify({ replace: false, availability: availabilityMap }),
       });
       if (res.ok) {
         toast.success("Facility operational status saved successfully!");

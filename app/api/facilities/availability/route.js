@@ -8,8 +8,8 @@ export const revalidate = 0;
 let serverAvailabilityMap = {};
 let isLoadedFromDb = false;
 
-async function loadFromDbIfNeeded() {
-  if (isLoadedFromDb && Object.keys(serverAvailabilityMap).length > 0) return;
+async function loadFromDbIfNeeded(force = false) {
+  if (!force && isLoadedFromDb && Object.keys(serverAvailabilityMap).length > 0) return;
   try {
     const ctx = await getFirestoreContext();
     if (ctx) {
@@ -47,8 +47,7 @@ async function loadFromDbIfNeeded() {
 }
 
 export async function GET() {
-  await loadFromDbIfNeeded();
-  const hasEntries = Object.keys(serverAvailabilityMap).length > 0;
+  await loadFromDbIfNeeded(true);
   return NextResponse.json(
     {
       success: true,
@@ -57,9 +56,7 @@ export async function GET() {
     },
     {
       headers: {
-        "Cache-Control": hasEntries
-          ? "public, s-maxage=30, stale-while-revalidate=120"
-          : "no-store",
+        "Cache-Control": "no-store",
       },
     }
   );
@@ -67,12 +64,13 @@ export async function GET() {
 
 export async function POST(request) {
   try {
+    await loadFromDbIfNeeded(true);
     const body = await request.json();
     const map = body?.availability || body || {};
     const shouldReplace = Boolean(body?.replace);
 
     // Guard against accidental empty overwrites unless explicitly requested
-    if (shouldReplace && Object.keys(map).length === 0 && Object.keys(serverAvailabilityMap).length > 0 && !body?.allowEmpty) {
+    if (Object.keys(map).length === 0 && Object.keys(serverAvailabilityMap).length > 0 && !body?.allowEmpty) {
       return NextResponse.json({
         success: true,
         availability: serverAvailabilityMap,
