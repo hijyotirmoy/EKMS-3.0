@@ -47,6 +47,7 @@ import {
 import { isPageRestricted } from "@/lib/pageAccess";
 import { isDoctorUser } from "@/lib/doctorAvailability";
 import { getScreeningDb, isPreventiveScreeningEnabled } from "@/lib/preventiveScreening";
+import { syncFacilityAvailability } from "@/lib/facilityAvailability";
 import { DoctorAvailabilityModal } from "@/components/appointments/DoctorAvailabilityModal";
 import { DhwaniCrmSyncBridge } from "@/components/triage/DhwaniCrmSyncBridge";
 
@@ -91,6 +92,7 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
   const [showCrmBridgeModal, setShowCrmBridgeModal] = useState(false);
 
   useEffect(() => {
+    syncFacilityAvailability();
     const handleOpenBridge = () => setShowCrmBridgeModal(true);
     window.addEventListener("open-crm-bridge", handleOpenBridge);
     return () => window.removeEventListener("open-crm-bridge", handleOpenBridge);
@@ -512,7 +514,7 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
       label: "UP CCC",
       domain: "up.ekms.in",
       icon: Building2,
-      imageSrc: "/upccc-logo.png",
+      imageSrc: "/upccc-logo.png?v=2",
       color: "text-emerald-600",
     },
   ];
