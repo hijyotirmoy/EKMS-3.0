@@ -33,6 +33,7 @@ import { toast } from "sonner";
 import { recordDeletedCase, isCaseDeleted, logSystemActivity, formatAgentDisplayName } from "@/lib/activityLogger";
 import { archiveToRecentlyDeleted } from "@/lib/recentlyDeleted";
 import { getFirestoreDb, getCasesSettingsDb } from "@/lib/firebase";
+import { useStaffDirectory } from "@/lib/useStaffDirectory";
 import { collection, onSnapshot, getDocs, query, orderBy, limit } from "firebase/firestore";
 import { api, normalizeUrgency } from "@/lib/api";
 import { UrgencyBadge } from "./UrgencyBadge";
@@ -337,7 +338,7 @@ export function getSecondaryReferralBadge(c) {
   };
 }
 
-export function getAgentDisplayName(c, currentAgent) {
+export function getAgentDisplayName(c, currentAgent, staffMap = null) {
   if (!c) {
     if (currentAgent?.displayName || currentAgent?.name) {
       return formatAgentDisplayName(currentAgent.displayName || currentAgent.name, currentAgent.email, currentAgent.agentId);
@@ -345,22 +346,58 @@ export function getAgentDisplayName(c, currentAgent) {
     return "Agent";
   }
 
-  // 1. Direct agent name recorded on the case
-  const directName =
+  const rawDirectName =
     c.agent_name ||
     c.agentName ||
     c.booked_appointment?.bookedByName ||
     c.booked_appointment?.agentName ||
-    c.intake?.agent_name;
-  if (directName) {
-    const formatted = formatAgentDisplayName(directName, null, null);
+    c.intake?.agent_name ||
+    "";
+  const directLower = String(rawDirectName).toLowerCase().trim();
+  const isEkmsOfficeAlias =
+    directLower === "ekms" ||
+    directLower === "agent" ||
+    directLower === "ekmsoffice" ||
+    directLower === "ekms office";
+
+  // 0. Always resolve from Profile / Staff Directory first when email (or ekms/agent alias) is known
+  const rawEmail =
+    c.agent_email ||
+    c.intake?.agent_email ||
+    c.booked_appointment?.bookedByEmail ||
+    c.booked_appointment?.agentEmail ||
+    c.email ||
+    (isEkmsOfficeAlias ? "ekmsoffice@gmail.com" : "");
+  const cleanEmail = String(rawEmail).toLowerCase().trim();
+
+  if (cleanEmail) {
+    if (staffMap && staffMap[cleanEmail]) {
+      return staffMap[cleanEmail];
+    }
+    if (
+      currentAgent?.email &&
+      currentAgent.email.toLowerCase().trim() === cleanEmail &&
+      (currentAgent.displayName || currentAgent.name)
+    ) {
+      return currentAgent.displayName || currentAgent.name;
+    }
+  }
+
+  // 1. Direct agent name recorded on the case
+  if (rawDirectName) {
+    if (staffMap && staffMap[directLower]) {
+      return staffMap[directLower];
+    }
+    const formatted = formatAgentDisplayName(rawDirectName, cleanEmail || null, null);
     if (formatted && formatted !== "Agent") return formatted;
   }
 
   // 2. Explicit registered agent ID or email
   const explicit = c.agent_id || c.intake?.agent_id || c.agent || c.intake?.agent;
   if (explicit) {
-    const formatted = formatAgentDisplayName(null, null, explicit);
+    const expLower = String(explicit).toLowerCase().trim();
+    if (staffMap && staffMap[expLower]) return staffMap[expLower];
+    const formatted = formatAgentDisplayName(null, cleanEmail || null, explicit);
     if (formatted && formatted !== "Agent") return formatted;
   }
 
@@ -460,6 +497,7 @@ export function getCaseUniqueKey(c, idx = 0) {
 }
 
 export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
+  const staffMap = useStaffDirectory();
   const isAdmin =
     String(currentAgent?.role || "").toLowerCase() === "admin" ||
     String(currentAgent?.role || "").toLowerCase() === "master admin" ||
@@ -754,7 +792,7 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
     // Filter by agent
     if (agentFilter && agentFilter !== "all") {
       list = list.filter((c) => {
-        const name = getAgentDisplayName(c, currentAgent);
+        const name = getAgentDisplayName(c, currentAgent, staffMap);
         return name.toLowerCase() === agentFilter.toLowerCase();
       });
     }
@@ -804,11 +842,11 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
   const uniqueAgents = useMemo(() => {
     const set = new Set();
     cases.forEach((c) => {
-      const name = getAgentDisplayName(c, currentAgent);
+      const name = getAgentDisplayName(c, currentAgent, staffMap);
       if (name && name !== "—") set.add(name);
     });
     return Array.from(set).sort();
-  }, [cases, currentAgent]);
+  }, [cases, currentAgent, staffMap]);
 
   const sortedCases = useMemo(() => {
     let list = [...baseFilteredCases];
@@ -839,7 +877,7 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
         const matchRef = (c.case_ref || c.id || "").toLowerCase().includes(query);
         const matchAge = c.intake?.age != null && String(c.intake?.age).includes(query);
         const matchSex = c.intake?.sex?.toLowerCase().includes(query);
-        const matchAgent = (c.agent_name || c.agent_id || getAgentDisplayName(c, currentAgent)).toLowerCase().includes(query);
+        const matchAgent = (c.agent_name || c.agent_id || getAgentDisplayName(c, currentAgent, staffMap)).toLowerCase().includes(query);
         return matchCallerId || matchName || matchPhone || matchNotes || matchRef || matchAge || matchSex || matchAgent;
       });
     }
@@ -1043,22 +1081,24 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
     setIsBulkDeleting(true);
 
     try {
-      // Archive selected cases to 7-Day Recently Deleted holding area
-      for (const c of selectedCasesList) {
-        try {
-          await archiveToRecentlyDeleted({
-            item: c,
-            itemType: "case",
-            deletedBy: currentAgent?.name || currentAgent?.displayName || "Administrator",
-            deletedByEmail: currentAgent?.email || "",
-          });
-        } catch (_) {}
-      }
+      // Archive selected cases in parallel (with fast timeout) & batch delete in one call
+      await Promise.race([
+        Promise.allSettled(
+          selectedCasesList.map((c) =>
+            archiveToRecentlyDeleted({
+              item: c,
+              itemType: "case",
+              deletedBy: currentAgent?.name || currentAgent?.displayName || "Administrator",
+              deletedByEmail: currentAgent?.email || "",
+            }).catch(() => {})
+          )
+        ),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
 
       if (targetRefs.length > 0) {
         await api.delete("/cases", { data: { case_refs: targetRefs } });
         for (const ref of targetRefs) {
-          removeCaseFromLocalCache(ref);
           recordDeletedCase(ref);
           broadcastEvent("DELETE_CASE", { caseRef: ref });
         }
@@ -1086,7 +1126,6 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
     } catch (err) {
       console.warn("Bulk delete fallback:", err);
       for (const ref of targetRefs) {
-        removeCaseFromLocalCache(ref);
         recordDeletedCase(ref);
       }
       setCases((prev) => {
@@ -1491,7 +1530,7 @@ export const CaseLogs = ({ refreshKey, onCaseDeleted, currentAgent }) => {
                       </td>
                       <td className="py-3.5 pr-3">
                         <span className="inline-flex items-center justify-center rounded-md bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-800 border border-slate-200 whitespace-nowrap">
-                          {getAgentDisplayName(c, currentAgent)}
+                          {getAgentDisplayName(c, currentAgent, staffMap)}
                         </span>
                       </td>
                       <td className="py-3.5 pr-3">

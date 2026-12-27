@@ -46,6 +46,7 @@ import {
 } from "lucide-react";
 import { isPageRestricted } from "@/lib/pageAccess";
 import { isDoctorUser } from "@/lib/doctorAvailability";
+import { getScreeningDb, isPreventiveScreeningEnabled } from "@/lib/preventiveScreening";
 import { DoctorAvailabilityModal } from "@/components/appointments/DoctorAvailabilityModal";
 import { DhwaniCrmSyncBridge } from "@/components/triage/DhwaniCrmSyncBridge";
 
@@ -85,6 +86,7 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
   const [doctorQueueCount, setDoctorQueueCount] = useState(0);
   const [pharmacyQueueCount, setPharmacyQueueCount] = useState(0);
   const [activeAppointmentsQueueCount, setActiveAppointmentsQueueCount] = useState(0);
+  const [todayScreeningCount, setTodayScreeningCount] = useState(0);
   const [doctorAvailabilityOpen, setDoctorAvailabilityOpen] = useState(false);
   const [showCrmBridgeModal, setShowCrmBridgeModal] = useState(false);
 
@@ -314,6 +316,52 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
     };
   }, [isLoggedIn, isDispensaryUser, isAdmin, userProfile?.dispensaryName, userProfile?.dispensaryId, userProfile?.isTestAccount, activeDateFilter]);
 
+  // Live Today's Preventive Screening Count Badge (UAT only)
+  const screeningEnabled = isPreventiveScreeningEnabled();
+  useEffect(() => {
+    if (!isLoggedIn || !screeningEnabled) {
+      setTodayScreeningCount(0);
+      return;
+    }
+    const screeningDb = getScreeningDb();
+    if (!screeningDb) return;
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+    const localToday = getLocalTodayDateString();
+
+    const q = query(
+      collection(screeningDb, "preventive_screenings"),
+      where("createdAt", ">=", startOfToday)
+    );
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        let count = 0;
+        snap.forEach((docSnap) => {
+          const data = docSnap.data();
+          const raw = data?.createdAt || data?.timestamp;
+          if (!raw) return;
+          const d = new Date(raw);
+          if (Number.isNaN(d.getTime())) return;
+          const recLocal = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          if (recLocal === localToday) {
+            count++;
+          }
+        });
+        setTodayScreeningCount(count);
+      },
+      () => {}
+    );
+
+    return () => {
+      try {
+        if (typeof unsub === "function") unsub();
+      } catch (_) {}
+    };
+  }, [isLoggedIn]);
+
   // Compute agent-specific pending courses
   const pendingCoursesCount = React.useMemo(() => {
     if (!isLoggedIn) return 0;
@@ -378,12 +426,18 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
     { href: "/booking", label: "Booking", icon: CalendarCheck, color: "text-amber-500" },
     { href: "/appointment", label: "Appointments", icon: CalendarClock, color: "text-teal-600" },
     { href: "/triage", label: "Triage", icon: TIcon, color: "text-emerald-600" },
+    ...(screeningEnabled
+      ? [{ href: "/preventive-screening", label: "Screening", icon: HeartPulse, color: "text-emerald-600", badge: todayScreeningCount }]
+      : []),
   ];
 
   const dispensaryLinks = [
     { href: "/dispensary/appointment", label: "Disp Appointments", icon: CalendarCheck, color: "text-teal-600", badge: activeAppointmentsQueueCount },
     { href: "/admin/appointment", label: "Manage Appointments", icon: CalendarCheck, color: "text-emerald-600", adminOnly: true },
-    { href: "/dispensary/reception", label: "Reception Desk", icon: UserCheck, color: "text-blue-600", badge: receptionQueueCount },
+    ...(screeningEnabled
+      ? [{ href: "/admin/preventive-screening", label: "Preventive Screening", icon: HeartPulse, color: "text-emerald-600", masterAdminOnly: true }]
+      : []),
+    { href: "/dispensary/reception", label: "Registration Desk", icon: UserCheck, color: "text-blue-600", badge: receptionQueueCount },
     { href: "/dispensary/doctor", label: "Doctor Desk", icon: Stethoscope, color: "text-teal-600", badge: doctorQueueCount },
     { href: "/dispensary/pharmacy", label: "Pharmacy Desk", icon: Pill, color: "text-amber-500", badge: pharmacyQueueCount },
     { href: "/admin/cases", label: "Case History", icon: History, color: "text-indigo-600" },
@@ -468,10 +522,13 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
     { href: "/", label: "Home", icon: Home, color: "text-rose-500", isExternal: false },
     { href: "/booking", label: "Booking", icon: CalendarCheck, color: "text-amber-500", isExternal: false },
     { href: "/appointment", label: "Appt", icon: CalendarClock, color: "text-teal-600", isExternal: false, badge: activeAppointmentsQueueCount },
-    { href: "/dispensary/reception", label: "Reception", icon: UserCheck, color: "text-blue-600", isExternal: false, dispensaryStaffOnly: true, badge: receptionQueueCount },
+    { href: "/dispensary/reception", label: "Registration", icon: UserCheck, color: "text-blue-600", isExternal: false, dispensaryStaffOnly: true, badge: receptionQueueCount },
     { href: "/dispensary/doctor", label: "Doctor", icon: Stethoscope, color: "text-teal-600", isExternal: false, dispensaryStaffOnly: true, badge: doctorQueueCount },
     { href: "/dispensary/pharmacy", label: "Pharmacy", icon: Pill, color: "text-amber-500", isExternal: false, dispensaryStaffOnly: true, badge: pharmacyQueueCount },
     { href: "/triage", label: "Triage", icon: TIcon, color: "text-emerald-600", isExternal: false },
+    ...(screeningEnabled
+      ? [{ href: "/preventive-screening", label: "Screening", icon: HeartPulse, color: "text-emerald-600", isExternal: false, badge: todayScreeningCount }]
+      : []),
     { id: "crm-sync", href: "#crm-sync", label: "CRM", icon: Link2, color: "text-emerald-600", imageSrc: "/piramal-crm-logo.png", isAction: true, onClick: () => setShowCrmBridgeModal(true), tooltip: "Dhwani CRM Live Sync" },
   ];
 
@@ -502,7 +559,10 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
       : [];
 
   const visibleAdminLinks = isAdmin
-    ? adminLinks.filter((item) => !isPageRestricted(item.href, userProfile))
+    ? adminLinks.filter((item) => {
+        if ((item as any).masterAdminOnly && !isMasterAdmin) return false;
+        return !isPageRestricted(item.href, userProfile);
+      })
     : [];
 
   const visibleExploreLinks = isLoggedIn
@@ -945,9 +1005,6 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
             <div className="pt-3 px-2 space-y-1">
               <div className="px-3 pb-1 text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
                 <span>Admin Controls</span>
-                <span className="text-[10px] bg-indigo-50 text-indigo-700 font-bold px-1.5 py-0.2 rounded border border-indigo-200">
-                  {isMasterAdmin ? "MASTER" : "ADMIN"}
-                </span>
               </div>
               {visibleAdminLinks.map((item) => {
                 const isActive = pathname === item.href;
@@ -1042,9 +1099,6 @@ export default function EkmsSidebar({ isOpen, onClose }: EkmsSidebarProps) {
             <div className="pt-3 px-2 space-y-1">
               <div className="px-3 pb-1 text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
                 <span>Connected Sites</span>
-                <span className="text-[9px] bg-slate-100 text-slate-500 font-bold px-1.5 py-0.5 rounded">
-                  ECOSYSTEM
-                </span>
               </div>
               {connectedSites.map((site) => {
                 const Icon = site.icon;

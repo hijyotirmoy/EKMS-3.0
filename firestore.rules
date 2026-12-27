@@ -178,6 +178,10 @@ service cloud.firestore {
       allow read, create, update: if isAdmin() || isAgent();
       allow delete: if isAdmin();
     }
+    match /preventive_screenings/{document=**} {
+      allow read, create, update: if isAdmin() || isAgent();
+      allow delete: if isMasterAdmin();
+    }
     match /caller_history/{document=**} {
       allow read, create, update: if isAdmin() || isAgent();
       allow delete: if isAdmin();

@@ -19,9 +19,10 @@ export default function PageAccessGuard({ children }: { children?: React.ReactNo
       return;
     }
 
-    // 1. Non-logged in users can ONLY access the home page ("/" or "")
+    // 1. Non-logged in users can access Home ("/"), Contact Us ("/contact"), Privacy ("/privacy"), and Terms ("/terms")
+    const publicGuestPaths = new Set(["/", "", "/contact", "/privacy", "/terms"]);
     if (!isLoggedIn) {
-      if (pathname !== "/" && pathname !== "") {
+      if (!publicGuestPaths.has(pathname)) {
         setIsRestricted(true);
       } else {
         setIsRestricted(false);

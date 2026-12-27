@@ -389,7 +389,7 @@ export default function AdminManageAppointmentPage() {
               });
             }
           }
-        });
+        }, () => {});
       }
     } catch (_) {}
 
@@ -570,7 +570,7 @@ export default function AdminManageAppointmentPage() {
         }
       });
       if (isMounted) setDispensaryStaffUsers(list);
-    });
+    }, () => {});
 
     return () => {
       isMounted = false;

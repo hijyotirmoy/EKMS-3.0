@@ -23,6 +23,10 @@ import { useStaffDirectory } from "@/lib/useStaffDirectory";
 import { useAuth } from "@/context/AuthContext";
 import { maskDispensaryIpNumber, maskDispensaryMobile, isDispensaryStaffAccount } from "@/lib/maskUtils";
 import { getTriageBaseUrl } from "@/lib/triageSync";
+import ScreeningSummaryBlock, {
+  hasAppointmentScreening,
+  isScreeningOnlyAppointment,
+} from "./ScreeningSummaryBlock";
 
 interface ClinicalSummaryModalProps {
   isOpen: boolean;
@@ -710,7 +714,7 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
       }}
     >
       <div
-        className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-7 space-y-5 shadow-2xl border border-slate-200 animate-in zoom-in-95 my-8 max-h-[92vh] overflow-y-auto text-slate-800 cursor-default"
+        className="bg-white rounded-3xl max-w-5xl w-full p-5 sm:p-7 space-y-5 shadow-2xl border border-slate-200 animate-in zoom-in-95 my-8 max-h-[92vh] overflow-y-auto text-slate-800 cursor-default"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -727,7 +731,7 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
             </div>
             <div>
               <h3 className={`text-sm sm:text-base font-bold ${isNonClinical ? "text-orange-950" : "text-slate-900"}`}>
-                {isNonClinical ? "Non-Clinical Summary" : "Clinical Summary"}
+                {isNonClinical ? "Non-Clinical Summary" : "Case summary"}
               </h3>
               <p className="text-[11px] text-slate-500 font-medium">
                 Beneficiary: <strong className="text-slate-800">{beneficiaryName}</strong>
@@ -757,31 +761,54 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
           </div>
         </div>
 
-        {/* 1. Clinical OR Non-Clinical Summary Section */}
-        <div className="space-y-3 pt-1 text-left">
-          <div
-            className={`pb-1.5 border-b flex items-center justify-between ${
-              isNonClinical ? "border-orange-500/25" : "border-blue-500/25"
-            }`}
-          >
-            <h4
-              className={`text-base font-bold tracking-tight flex items-center gap-2 ${
-                isNonClinical ? "text-orange-800" : "text-blue-900"
+        {/* 1. Clinical OR Non-Clinical Summary Section (hidden for Screening-only bookings) */}
+        {!isScreeningOnlyAppointment(appointment) && (
+          <div className="space-y-3 pt-1 text-left">
+            <div
+              className={`pb-1.5 border-b flex items-center justify-between ${
+                isNonClinical ? "border-orange-500/25" : "border-blue-500/25"
               }`}
             >
-              {isNonClinical ? (
-                <>
-                  <FileText className="h-4 w-4 text-orange-600" />
-                  <span>1. Non-Clinical Summary</span>
-                </>
-              ) : (
-                <>
-                  <FileText className="h-4 w-4 text-blue-600" />
-                  <span>1. Clinical Summary</span>
-                </>
-              )}
-            </h4>
-          </div>
+              <h4
+                className={`text-base font-bold tracking-tight flex items-center gap-2 ${
+                  isNonClinical ? "text-orange-800" : "text-blue-900"
+                }`}
+              >
+                {isNonClinical ? (
+                  <>
+                    <FileText className="h-4 w-4 text-orange-600" />
+                    <span>1. Non-Clinical Summary</span>
+                  </>
+                ) : (
+                  <>
+                    <FileText className="h-4 w-4 text-blue-600" />
+                    <span>1. Clinical Summary</span>
+                  </>
+                )}
+              </h4>
+              {!isNonClinical && (() => {
+                const rawLvl = String(
+                  (appointment as any)?.triageLevel ||
+                    (appointment as any)?.urgency_level ||
+                    (appointment as any)?.clinicalRecord?.triageLevel ||
+                    ""
+                )
+                  .toUpperCase()
+                  .trim();
+                if (!rawLvl) return null;
+                const lvlColor =
+                  rawLvl.includes("SEVERE") || rawLvl.includes("HIGH") || rawLvl.includes("EMERG")
+                    ? "text-rose-600"
+                    : rawLvl.includes("MODERATE")
+                      ? "text-amber-600"
+                      : "text-emerald-600";
+                return (
+                  <span className={`text-xs font-extrabold tracking-wide ${lvlColor}`}>
+                    {rawLvl}
+                  </span>
+                );
+              })()}
+            </div>
 
           {isNonClinical ? (
             <ul className="space-y-2.5 text-xs">
@@ -862,9 +889,13 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
               </li>
             </ul>
           )}
-        </div>
+          </div>
+        )}
 
-        {/* 2. Past Calls & Visits (Unified Timeline) */}
+        {/* 2. Screening Summary Section */}
+        <ScreeningSummaryBlock appointment={appointment} sectionNumber="2" />
+
+        {/* 3. Past Calls & Visits (Unified Timeline) */}
         <div className="space-y-3 pt-2 text-left">
           <div
             className={`pb-1.5 border-b flex items-center justify-between ${
@@ -877,7 +908,7 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
               }`}
             >
               <History className={`h-4 w-4 ${isNonClinical ? "text-orange-600" : "text-blue-600"}`} />
-              <span>2. Past Calls & Visits</span>
+              <span>{hasAppointmentScreening(appointment) ? "3. Past Calls & Visits" : "2. Past Calls & Visits"}</span>
             </h4>
             <div
               className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold border shadow-2xs ${
@@ -920,18 +951,21 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
                 const isCanc = vStatus === "cancelled";
                 const isCallOnly = !item.hasAppointment || vStatus === "call_only";
 
+                const isItemScreening = isScreeningOnlyAppointment(item);
+                const itemHasScreening = hasAppointmentScreening(item);
                 const isItemNonClin = Boolean(
-                  item.callType === "non_clinical" ||
+                  !isItemScreening &&
+                  (item.callType === "non_clinical" ||
                   item.isNonClinical === true ||
                   item.appointmentType === "Non-Clinical Visit" ||
                   item.appointmentType === "Non-Clinical Enquiry" ||
                   item.department === "Non-Clinical Visit" ||
                   Boolean(item.enquiryType || item.enquiry_type) ||
-                  (item.chiefComplaint && (
+                  (item.chiefComplaint && !item.chiefComplaint.toLowerCase().includes("[preventive screening]") && (
                     item.chiefComplaint.startsWith("[") ||
                     item.chiefComplaint.toLowerCase().includes("non-clinical:")
                   )) ||
-                  (isCurrent && isNonClinical)
+                  (isCurrent && isNonClinical))
                 );
 
                 const itemEnquiry =
@@ -989,11 +1023,21 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
                           </span>
                         )}
 
-                        {/* Clinical vs Non-Clinical identification badge */}
-                        {isItemNonClin ? (
+                        {/* Clinical vs Non-Clinical vs Screening identification badge */}
+                        {isItemScreening ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-900 border border-emerald-300">
+                            <HeartPulse className="w-3 h-3 text-emerald-700" />
+                            <span>SCREENING</span>
+                          </span>
+                        ) : isItemNonClin ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-orange-100 text-orange-900 border border-orange-300">
                             <FileText className="w-3 h-3 text-orange-700" />
-                            <span>NON-CLINICAL</span>
+                            <span>{itemHasScreening ? "NON-CLINICAL + SCREENING" : "NON-CLINICAL"}</span>
+                          </span>
+                        ) : itemHasScreening ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-100 text-teal-900 border border-teal-300">
+                            <Stethoscope className="w-3 h-3 text-teal-700" />
+                            <span>CLINICAL + SCREENING</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-100 text-blue-900 border border-blue-300">
@@ -1070,12 +1114,19 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
 
                     {/* Line 3: Enquiry Type / Issue OR Chief Complaint & Clinical Diagnosis */}
                     <div className="pt-0.5 text-xs">
-                      {isItemNonClin ? (
-                        <div className="flex flex-wrap items-baseline gap-1.5">
-                          <span className="font-bold text-slate-800">• Enquiry Type / Issue:</span>
-                          <span className="font-semibold text-slate-900">
-                            {itemDisplay}
-                          </span>
+                      {isItemScreening ? (
+                        <ScreeningSummaryBlock appointment={item} compact={true} />
+                      ) : isItemNonClin ? (
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-baseline gap-1.5">
+                            <span className="font-bold text-slate-800">• Enquiry Type / Issue:</span>
+                            <span className="font-semibold text-slate-900">
+                              {itemDisplay}
+                            </span>
+                          </div>
+                          {itemHasScreening && (
+                            <ScreeningSummaryBlock appointment={item} compact={true} compactLabel="• Preventive Screening:" />
+                          )}
                         </div>
                       ) : (
                         <div className="space-y-1">
@@ -1090,6 +1141,9 @@ export function ClinicalSummaryModal({ isOpen, onClose, appointment }: ClinicalS
                               </span>
                             )}
                           </div>
+                          {itemHasScreening && (
+                            <ScreeningSummaryBlock appointment={item} compact={true} compactLabel="• Preventive Screening:" />
+                          )}
                           {item.diagnosis && item.diagnosis !== (item.chiefComplaint || item.purpose) && (
                             <div className="flex flex-wrap items-baseline gap-1.5">
                               <span className="font-bold text-slate-800">• Clinical Diagnosis:</span>

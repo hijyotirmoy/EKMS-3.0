@@ -43,6 +43,10 @@ import { toast } from "sonner";
 import { getFirestoreDb, getBookingDb, getOldBookingDb, getSecondaryBookingDb, getCasesSettingsDb, setBookingFailoverActive, auth } from "@/lib/firebase";
 import { commitAtomicAppointment, atomicRescheduleSlotLock, atomicReleaseSlotLock, buildPatientBookingLockId, isDbQuotaExhausted, markDbQuotaExhausted, isQuotaOrRateLimitError, getDbProjectKey } from "@/lib/atomicBooking";
 import { doc, setDoc, getDoc, getDocs, where, collection, onSnapshot, query, orderBy, limit as firestoreLimit, runTransaction } from "firebase/firestore";
+import ScreeningSummaryBlock, {
+  hasAppointmentScreening,
+  isScreeningOnlyAppointment,
+} from "@/components/appointments/ScreeningSummaryBlock";
 import {
   isSlotInPast,
   getFirstAvailableSlot,
@@ -1565,13 +1569,13 @@ ${historySection}`;
     if (bookedAppointment && (!currPhone || !bookedPhone || currPhone === bookedPhone)) {
       const existing = bookedAppointment.referenceNo || bookedAppointment.tokenNo;
       if (existing) {
-        const match = String(existing).match(/^[A-Z]{3,4}-(\d{4,6})-[A-Z0-9]{4,5}$/i);
-        if (match) return String(parseInt(match[1], 10)).padStart(6, "0");
+        const match = String(existing).match(/^(?:[A-Z]{3,4}-)?(\d{4,7})(?:-[A-Z0-9]{4,5})?$/i);
+        if (match) return String(parseInt(match[1], 10)).padStart(7, "0");
       }
     }
 
     // 2. Scan existing appointments and caches to find the current maximum assigned sequence
-    let maxFoundSeq = 100;
+    let maxFoundSeq = 0;
     const cachedAppts = typeof getCachedAppointments === "function" ? getCachedAppointments() : [];
     const allKnown = [
       ...(Array.isArray(existingAppointments) ? existingAppointments : []),
@@ -1580,17 +1584,17 @@ ${historySection}`;
 
     allKnown.forEach((appt) => {
       const cand = appt?.tokenNo || appt?.referenceNo || appt?.id || "";
-      const m = String(cand).match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
+      const m = String(cand).trim().match(/^(\d{7})$/);
       if (m) {
         const val = parseInt(m[1], 10);
-        if (val > maxFoundSeq && val < 200000) {
+        if (val > maxFoundSeq && val < 9000000) {
           maxFoundSeq = val;
         }
       }
     });
 
     const nextSeq = maxFoundSeq + 1;
-    return String(nextSeq).padStart(6, "0");
+    return String(nextSeq).padStart(7, "0");
   };
 
   const getUnifiedReferenceCode = (targetTeamId, targetFacility, targetFacilityName) => {
@@ -1599,17 +1603,16 @@ ${historySection}`;
 
     if (bookedAppointment && (!currPhone || !bookedPhone || currPhone === bookedPhone)) {
       const existingCode = bookedAppointment.referenceNo || bookedAppointment.tokenNo;
-      if (existingCode && /^[A-Z]{4}-\d{5}-[A-Z0-9]{4,5}$/i.test(String(existingCode).trim())) {
+      if (
+        existingCode &&
+        (/^\d{7}$/.test(String(existingCode).trim()) ||
+          /^[A-Z]{3,4}-\d{4,6}-[A-Z0-9]{4,5}$/i.test(String(existingCode).trim()))
+      ) {
         return String(existingCode).trim().toUpperCase();
       }
     }
 
-    const team = targetTeamId || selectedTeam?.id;
-    const fac = targetFacility || selectedFacility;
-    const facName = targetFacilityName || fac?.name || facilityDisplayName;
-    const { prefix, suffix } = getFacilityPrefixSuffix(team, fac, facName);
-    const seq = getCaseNumericSeq();
-    return `${prefix}-${seq}-${suffix}`;
+    return getCaseNumericSeq();
   };
 
   const handleConfirmSend = () => {
@@ -2081,7 +2084,7 @@ ${historySection}`;
 
   // Auto-synchronize: if already forwarded, selectedFacility is strictly locked to the forwarded facility
   useEffect(() => {
-    if (lockedForwardFacilityName) {
+    if (lockedForwardFacilityName && !result?.isPreventiveScreening) {
       if (selectedFacility?.name !== lockedForwardFacilityName) {
         setSelectedFacility(lockedFacilityObj || { name: lockedForwardFacilityName });
       }
@@ -2111,8 +2114,8 @@ ${historySection}`;
       return;
     }
 
-    // Otherwise, pre-select nearest facility in current directive category
-    if (isBookable && availableFacilities.length > 0) {
+    // Otherwise, pre-select nearest facility in current directive category (preserve clicked facility in Screening mode)
+    if (isBookable && availableFacilities.length > 0 && !(result?.isPreventiveScreening && selectedFacility?.name)) {
       const exists = availableFacilities.some(
         (f) => (selectedFacility?.id && f.id === selectedFacility.id) || f.name === selectedFacility?.name
       );
@@ -2132,7 +2135,7 @@ ${historySection}`;
   ]);
 
   const facilityDisplayName = useMemo(() => {
-    if (lockedForwardFacilityName) {
+    if (lockedForwardFacilityName && !result?.isPreventiveScreening) {
       return lockedForwardFacilityName;
     }
     if (lockedBookedFacilityName) {
@@ -2162,7 +2165,7 @@ ${historySection}`;
   ]);
 
   const activeBookingFacility = useMemo(() => {
-    if (lockedForwardFacilityName) {
+    if (lockedForwardFacilityName && !result?.isPreventiveScreening) {
       return lockedFacilityObj || { name: lockedForwardFacilityName };
     }
     if (lockedBookedFacilityName) {
@@ -2251,7 +2254,7 @@ ${historySection}`;
 
   // Restore booked appointment if previously saved for this case, only resetting when switching to a different case
   useEffect(() => {
-    if (isFreshTriage || result?.is_fresh_triage) {
+    if ((isFreshTriage || result?.is_fresh_triage) && !result?.booked_appointment) {
       setBookedAppointment(null);
       setShowTokenSuccess(false);
       lastLoadedCaseRef.current = caseRef;
@@ -2289,8 +2292,10 @@ ${historySection}`;
       }
       setBookedAppointment(null);
       setShowTokenSuccess(false);
+    } else if (result?.booked_appointment && !bookedAppointment) {
+      setBookedAppointment(result.booked_appointment);
     }
-  }, [caseRef, isFreshTriage, result?.is_fresh_triage, intakeData?.phone]);
+  }, [caseRef, isFreshTriage, result?.is_fresh_triage, result?.booked_appointment, intakeData?.phone]);
 
   // Keep appointment in lockstep with the selected referral facility
   useEffect(() => {
@@ -2342,14 +2347,16 @@ ${historySection}`;
         setSelectedFacility(facility);
       }
       const currentTargetCase = caseRef || result?.case_ref || result?.case_id || result?.id;
-      const apptCase = bookedAppointment?.caseRef || bookedAppointment?.case_ref;
-      const isAlreadyBooked = Boolean(bookedAppointment && (!apptCase || apptCase === currentTargetCase));
+      const activeBooked = bookedAppointment || result?.booked_appointment || null;
+      const apptCase = activeBooked?.caseRef || activeBooked?.case_ref;
+      const isAlreadyBooked = Boolean(activeBooked?.tokenNo && (!apptCase || apptCase === currentTargetCase));
 
-      if (isAlreadyBooked) {
-        // Only one booking allowed per Case ID: show the official confirmed slip
-        setShowTokenSuccess(true);
-        if (bookedAppointment.date) setApptDate(bookedAppointment.date);
-        if (bookedAppointment.timeSlot) setApptTimeSlot(bookedAppointment.timeSlot);
+      if (isAlreadyBooked && activeBooked) {
+        setBookedAppointment(activeBooked);
+        // Open the slot selection window directly in Modify mode
+        setShowTokenSuccess(false);
+        if (activeBooked.date) setApptDate(activeBooked.date);
+        if (activeBooked.timeSlot) setApptTimeSlot(activeBooked.timeSlot);
       } else {
         setShowTokenSuccess(false);
         const today = getTodayDateString();
@@ -2371,7 +2378,8 @@ ${historySection}`;
       }
       setAppointmentModalOpen(true);
     }
-  }, [externalTrigger, caseRef, result]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalTrigger]);
 
   const handleOpenAppointmentModal = () => {
     if (isForwardedToTeleOrAmbulance) {
@@ -2387,18 +2395,27 @@ ${historySection}`;
       return;
     }
     const currentTargetCase = caseRef || result?.case_ref || result?.case_id || result?.id;
-    // Always open with fresh booking form so a new booking gets its own new token and never overwrites previous bookings
-    setBookedAppointment(null);
-    setShowTokenSuccess(false);
-    const today = getTodayDateString();
-    setApptDate((prev) => (!prev || prev < today ? today : prev));
-    setApptTimeSlot((prev) => {
-      const activeDate = apptDate || today;
-      if (isSlotInPast(prev, activeDate)) {
-        return getFirstAvailableSlot(activeDate) || ALL_OPD_TIME_SLOTS[0];
-      }
-      return prev;
-    });
+    const activeBooked = bookedAppointment || result?.booked_appointment || null;
+    const apptCase = activeBooked?.caseRef || activeBooked?.case_ref;
+    const isAlreadyBooked = Boolean(activeBooked?.tokenNo && (!apptCase || apptCase === currentTargetCase));
+    if (isAlreadyBooked && activeBooked) {
+      setBookedAppointment(activeBooked);
+      setShowTokenSuccess(false);
+      if (activeBooked.date) setApptDate(activeBooked.date);
+      if (activeBooked.timeSlot) setApptTimeSlot(activeBooked.timeSlot);
+    } else {
+      setBookedAppointment(null);
+      setShowTokenSuccess(false);
+      const today = getTodayDateString();
+      setApptDate((prev) => (!prev || prev < today ? today : prev));
+      setApptTimeSlot((prev) => {
+        const activeDate = apptDate || today;
+        if (isSlotInPast(prev, activeDate)) {
+          return getFirstAvailableSlot(activeDate) || ALL_OPD_TIME_SLOTS[0];
+        }
+        return prev;
+      });
+    }
     if (isNonClinical) {
       setApptDepartment("Non-Clinical Visit");
       setApptType("Non-Clinical Visit");
@@ -2506,7 +2523,7 @@ ${historySection}`;
     bookingLockRef.current = true;
     setIsBookingSubmitting(true);
     try {
-      const resolvedFacilityName = selectedFacility?.name || facilityDisplayName;
+      const resolvedFacilityName = selectedFacility?.name || activeBookingFacility?.name || facilityDisplayName;
       let unifiedReferenceNo = getUnifiedReferenceCode(selectedTeam.id, selectedFacility, resolvedFacilityName);
       const tokenNo = unifiedReferenceNo;
       const resolvedChiefComplaint =
@@ -2703,7 +2720,7 @@ ${historySection}`;
         referenceNo: unifiedReferenceNo,
         facilityName: resolvedFacilityName,
         facilityTeamId: selectedTeam.id,
-        facilityShortName: selectedTeam.shortName,
+        facilityShortName: resolvedFacilityName || selectedTeam.shortName,
         facilityDistanceKm: selectedFacility?.distance_km ?? null,
         facilityDistrict: selectedFacility?.district ?? "",
         department: apptDepartment || (finalIsNonClinical ? "Non-Clinical Visit" : "General Medicine / Primary Care OPD"),
@@ -2765,19 +2782,23 @@ ${historySection}`;
         ...(Array.isArray(existingAppointments) ? existingAppointments : []),
         ...(typeof getCachedAppointments === "function" ? getCachedAppointments() : []),
       ];
-      let maxKnownSeq = 100;
+      let maxKnownSeq = 0;
       allApptsPool.forEach((a) => {
         const cand = String(a?.tokenNo || a?.referenceNo || a?.id || "").trim();
         if (cand) {
           allKnownTokens.add(cand.toUpperCase());
           allKnownTokens.add(cand.replace(/[^a-zA-Z0-9_-]/g, "_").toUpperCase());
-          const m = cand.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
+          const m = cand.match(/^(\d{7})$/);
           if (m) {
             const v = parseInt(m[1], 10);
-            if (v > maxKnownSeq && v < 200000) maxKnownSeq = v;
+            if (v > maxKnownSeq && v < 9000000) maxKnownSeq = v;
           }
         }
       });
+
+      const isScreeningBooking = Boolean(
+        result?.isPreventiveScreening || callerIntake?.isPreventiveScreening
+      );
 
       const buildAppointmentRecord = ({ tokenNo: tNo, docId: dId, timeSlot: tSlot }) => ({
         id: dId,
@@ -2786,6 +2807,13 @@ ${historySection}`;
         case_ref: primaryTarget || caseRef || "",
         caseId: primaryTarget || caseRef || "",
         _skipSheetWebhook: true,
+        isPreventiveScreening: isScreeningBooking,
+        skipRegistrationAndPharmacy: isScreeningBooking,
+        hasScreeningSummary: Boolean(
+          result?.screeningData || callerIntake?.screeningData || result?.screeningId || callerIntake?.screeningId
+        ),
+        screeningId: result?.screeningId || callerIntake?.screeningId || "",
+        screeningData: result?.screeningData || callerIntake?.screeningData || null,
         ipName: newBooking.patientName,
         patientName: newBooking.patientName,
         ipNumber: resolvedIpNumber,
@@ -2805,16 +2833,32 @@ ${historySection}`;
         location: selectedFacility?.address || selectedFacility?.location || newBooking.patientAddress || "",
         date: apptDate,
         timeSlot: tSlot,
-        department: apptDepartment || (finalIsNonClinical ? "Non-Clinical Visit" : "General Medicine / Primary Care OPD"),
-        appointmentType: apptType || (finalIsNonClinical ? "Non-Clinical Visit" : "Regular OPD Consultation"),
-        callType: finalIsNonClinical ? "non_clinical" : "clinical",
+        department: isScreeningBooking
+          ? "Preventive Screening"
+          : apptDepartment || (finalIsNonClinical ? "Non-Clinical Visit" : "General Medicine / Primary Care OPD"),
+        appointmentType: isScreeningBooking
+          ? "Preventive Screening"
+          : apptType || (finalIsNonClinical ? "Non-Clinical Visit" : "Regular OPD Consultation"),
+        callType: isScreeningBooking ? "preventive_screening" : finalIsNonClinical ? "non_clinical" : "clinical",
         enquiryType: finalIsNonClinical ? enquiryType : null,
         chiefIssue: finalIsNonClinical ? chiefIssue : null,
         remarks: finalIsNonClinical ? remarks : null,
-        purpose: finalIsNonClinical ? `[${enquiryType}] ${chiefIssue}` : resolvedChiefComplaint,
-        chiefComplaint: finalIsNonClinical ? `[${enquiryType}] ${chiefIssue}` : resolvedChiefComplaint,
+        purpose: isScreeningBooking
+          ? `[Preventive Screening] ${result?.screeningSummaryShort || "Preventive Health Screening"}`
+          : finalIsNonClinical
+            ? `[${enquiryType}] ${chiefIssue}`
+            : resolvedChiefComplaint,
+        chiefComplaint: isScreeningBooking
+          ? `[Preventive Screening] ${result?.screeningSummaryShort || "Preventive Health Screening"}`
+          : finalIsNonClinical
+            ? `[${enquiryType}] ${chiefIssue}`
+            : resolvedChiefComplaint,
         notes: newBooking.agentNotes || "",
-        status: (bookedAppointment?.status && bookedAppointment.status !== "scheduled") ? bookedAppointment.status : "scheduled",
+        status: isScreeningBooking
+          ? "with_doctor"
+          : (bookedAppointment?.status && bookedAppointment.status !== "scheduled")
+            ? bookedAppointment.status
+            : "scheduled",
         doctor: apptDoctor || bookedAppointment?.doctor || null,
         doctorName: bookedAppointment?.doctorName || null,
         prescribedBy: bookedAppointment?.prescribedBy || null,
@@ -2855,23 +2899,24 @@ ${historySection}`;
 
       const bDbPrimary = getBookingDb();
       const oldDbPrimary = getOldBookingDb();
-      const isModifyingExisting = Boolean(bookedAppointment?.tokenNo);
+      const activeBooked = bookedAppointment || result?.booked_appointment || null;
+      const isModifyingExisting = Boolean(activeBooked?.tokenNo);
       const patientLockKey = buildPatientBookingLockId(
         resolvedFacilityName,
         apptDate,
         primaryTarget || caseRef
       );
-      if (isModifyingExisting) {
+      if (isModifyingExisting && activeBooked) {
         const lockRes = await atomicRescheduleSlotLock({
           dbs: [bDbPrimary, oldDbPrimary].filter(Boolean),
-          oldFacilityName: bookedAppointment.dispensaryName || bookedAppointment.facilityName || resolvedFacilityName,
-          oldDate: bookedAppointment.appointmentDate || bookedAppointment.date || apptDate,
-          oldSlot: bookedAppointment.timeSlot,
+          oldFacilityName: activeBooked.dispensaryName || activeBooked.facilityName || resolvedFacilityName,
+          oldDate: activeBooked.appointmentDate || activeBooked.date || apptDate,
+          oldSlot: activeBooked.timeSlot,
           newFacilityName: resolvedFacilityName,
           newDate: apptDate,
           newSlot: activeSlotToBook,
-          tokenNo: bookedAppointment.tokenNo,
-          docId: (bookedAppointment.id || bookedAppointment.tokenNo).replace(/[^a-zA-Z0-9_-]/g, "_"),
+          tokenNo: activeBooked.tokenNo,
+          docId: (activeBooked.id || activeBooked.tokenNo).replace(/[^a-zA-Z0-9_-]/g, "_"),
         });
         if (!lockRes.ok) {
           toast.error(lockRes.errorMessage || `Slot ${activeSlotToBook} is already reserved.`);
@@ -2879,8 +2924,8 @@ ${historySection}`;
           bookingLockRef.current = false;
           return;
         }
-        finalUnifiedRef = bookedAppointment.tokenNo;
-        appointmentDocId = (bookedAppointment.id || bookedAppointment.tokenNo).replace(/[^a-zA-Z0-9_-]/g, "_");
+        finalUnifiedRef = activeBooked.tokenNo;
+        appointmentDocId = (activeBooked.id || activeBooked.tokenNo).replace(/[^a-zA-Z0-9_-]/g, "_");
         appointmentRecord = buildAppointmentRecord({
           tokenNo: finalUnifiedRef,
           docId: appointmentDocId,
@@ -3097,7 +3142,6 @@ ${historySection}`;
       }
 
       // Instant optimistic UI feedback (< 5ms response time)
-      lastHandledTriggerRef.current = Date.now();
       setBookedAppointment(newBooking);
       if (sentStatus && (sentStatus.dispatchId !== unifiedReferenceNo || sentStatus.referenceNo !== unifiedReferenceNo)) {
         const alignedStatus = {
@@ -3767,59 +3811,6 @@ ${historySection}`;
             >
               <Edit3 className="h-3.5 w-3.5" /> Update / Re-send
             </button>
-          </div>
-        )}
-
-        {/* Booked Appointment Confirmation Banner */}
-        {bookedAppointment && (
-          <div className="rounded-xl border border-orange-500/60 bg-orange-50 dark:bg-orange-950/40 p-3 sm:p-3.5 text-xs font-bold text-orange-950 dark:text-orange-200 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5">
-              <CalendarCheck className="h-5 w-5 text-orange-700 dark:text-orange-400 shrink-0" />
-              <div>
-                <p className="font-extrabold text-orange-950 dark:text-orange-100 text-xs sm:text-sm">
-                  OPD Appointment Confirmed · Reference No: {bookedAppointment.referenceNo || bookedAppointment.tokenNo}
-                </p>
-                <p className="text-[11px] font-mono text-orange-800 dark:text-orange-300">
-                  {bookedAppointment.facilityName} · {bookedAppointment.date} at {bookedAppointment.timeSlot} ({bookedAppointment.department})
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowTokenSuccess(false);
-                  if (isNonClinical) {
-        setApptDepartment("Non-Clinical Visit");
-        setApptType("Non-Clinical Visit");
-      } else {
-        setApptDepartment("General Medicine / Primary Care OPD");
-        setApptType("Regular OPD Consultation");
-      }
-      setAppointmentModalOpen(true);
-                }}
-                className="flex items-center gap-1.5 rounded-lg border border-blue-600 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-blue-700 dark:text-blue-300 transition hover:bg-blue-50 shadow-2xs cursor-pointer"
-              >
-                <Edit3 className="h-3.5 w-3.5" /> Modify Booking
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenAppointmentModal}
-                className="flex items-center gap-1.5 rounded-lg border border-orange-600 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-orange-900 dark:text-orange-200 transition hover:bg-orange-100/80 shadow-2xs cursor-pointer"
-              >
-                <FileText className="h-3.5 w-3.5" /> View / Print Token Slip
-              </button>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setConfirmCancelOpen(true)}
-                  title="Cancel booked appointment (Admin only)"
-                  className="p-1.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-600 hover:text-white text-rose-600 dark:text-rose-400 transition cursor-pointer shadow-2xs"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
           </div>
         )}
       </div>
@@ -4505,7 +4496,6 @@ ${historySection}`;
                     onClick={() => {
                       setAppointmentModalOpen(false);
                       setShowTokenSuccess(false);
-                      setBookedAppointment(null);
                     }}
                     className="rounded-lg p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground transition cursor-pointer"
                     aria-label="Close"
@@ -4520,21 +4510,23 @@ ${historySection}`;
                 {showTokenSuccess && bookedAppointment ? (
                   /* --- BOOKING CONFIRMED SUCCESS / TOKEN SLIP VIEW --- */
                   <div id="opd-token-receipt-print" className="space-y-4">
-                    <div className="rounded-2xl border-2 border-emerald-500/60 bg-emerald-50/80 dark:bg-emerald-950/40 p-4 sm:p-5 text-center space-y-3">
-                      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg shadow-emerald-600/30">
-                        <CheckCircle2 className="h-7 w-7" />
+                    <div className="rounded-xl border border-emerald-400/60 bg-emerald-50/80 dark:bg-emerald-950/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-7 w-7 items-center justify-center rounded-full bg-emerald-600 text-white shrink-0">
+                          <CheckCircle2 className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 block leading-none">
+                            Official Appointment Confirmed
+                          </span>
+                          <p className="text-[11px] text-emerald-800 dark:text-emerald-300 mt-0.5 leading-tight">
+                            Allocated at {bookedAppointment.facilityName}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-[11px] font-extrabold uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
-                          Official Appointment Confirmed
-                        </span>
-                        <h4 className="text-2xl font-black font-mono text-emerald-950 dark:text-emerald-100 tracking-tight mt-0.5">
-                          {bookedAppointment.referenceNo || bookedAppointment.tokenNo}
-                        </h4>
-                        <p className="text-xs text-emerald-800 dark:text-emerald-300 mt-1">
-                          OPD Consultation Reference No allocated at {bookedAppointment.facilityName}
-                        </p>
-                      </div>
+                      <span className="text-base font-black font-mono text-emerald-950 dark:text-emerald-100 tracking-tight">
+                        Token No - {bookedAppointment.referenceNo || bookedAppointment.tokenNo}
+                      </span>
                     </div>
 
                     {/* Official Token Slip Card */}
@@ -4605,29 +4597,45 @@ ${historySection}`;
                         </div>
                       </div>
 
-                      {/* Clinical Overview OR Non-Clinical Summary Section */}
+                      {/* 1. Clinical OR Non-Clinical Summary Section (hidden for Screening-only bookings) */}
+                      {!isScreeningOnlyAppointment(bookedAppointment) && !result?.isPreventiveScreening && (
                       <div className="border-t border-border pt-3 space-y-2.5 text-xs text-left">
                         <div className="pb-1 border-b border-emerald-500/25 flex items-center justify-between">
                           <h4 className="text-sm font-bold text-emerald-700 dark:text-emerald-400 tracking-tight flex items-center gap-1.5">
                             {isNonClinical || bookedAppointment.callType === "non_clinical" ? (
                               <>
                                 <FileText className="h-4 w-4 text-indigo-600" />
-                                <span>Non-Clinical Summary</span>
+                                <span>1. Non-Clinical Summary</span>
                               </>
                             ) : (
                               <>
                                 <Activity className="h-4 w-4 text-emerald-600" />
-                                <span>Clinical Overview</span>
+                                <span>1. Clinical Summary</span>
                               </>
                             )}
                           </h4>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                            isNonClinical || bookedAppointment.callType === "non_clinical"
-                              ? "text-indigo-800 dark:text-indigo-300 bg-indigo-100 dark:bg-indigo-950 border-indigo-300/40"
-                              : "text-emerald-800 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950 border-emerald-300/40"
-                          }`}>
-                            {isNonClinical || bookedAppointment.callType === "non_clinical" ? "Non-Clinical Enquiry" : "AI Triage Verified"}
-                          </span>
+                          {!(isNonClinical || bookedAppointment.callType === "non_clinical") && (() => {
+                            const rawLvl = String(
+                              bookedAppointment?.triageLevel ||
+                                result?.triage?.urgency_level ||
+                                result?.triage?.triage_level ||
+                                ""
+                            )
+                              .toUpperCase()
+                              .trim();
+                            if (!rawLvl) return null;
+                            const lvlColor =
+                              rawLvl.includes("SEVERE") || rawLvl.includes("HIGH") || rawLvl.includes("EMERG")
+                                ? "text-rose-600"
+                                : rawLvl.includes("MODERATE")
+                                  ? "text-amber-600"
+                                  : "text-emerald-600";
+                            return (
+                              <span className={`text-xs font-extrabold tracking-wide ${lvlColor}`}>
+                                {rawLvl}
+                              </span>
+                            );
+                          })()}
                         </div>
 
                         {isNonClinical || bookedAppointment.callType === "non_clinical" ? (
@@ -4769,14 +4777,39 @@ ${historySection}`;
                           </ul>
                         )}
                       </div>
+                      )}
 
-                      {/* Past History of the Caller (Past 3 Calls) */}
+                      {/* 2. Screening Summary Section */}
+                      <ScreeningSummaryBlock
+                        appointment={{
+                          ...bookedAppointment,
+                          screeningData: bookedAppointment?.screeningData || result?.screeningData,
+                          screeningId: bookedAppointment?.screeningId || result?.screeningId,
+                          hasScreeningSummary: Boolean(
+                            bookedAppointment?.hasScreeningSummary ||
+                              bookedAppointment?.screeningData ||
+                              result?.screeningData ||
+                              result?.screeningId
+                          ),
+                        }}
+                        sectionNumber="2"
+                      />
+
+                      {/* 3. Past Calls & Visits (Past 3 Calls) */}
                       {((bookedAppointment.past3Calls && bookedAppointment.past3Calls.length > 0) || (displayedCallHistory && displayedCallHistory.length > 0)) && (
                         <div className="border-t border-border pt-3 space-y-2.5 text-xs text-left">
                           <div className="pb-1 border-b border-indigo-500/25 flex items-center justify-between">
                             <h4 className="text-sm font-bold text-indigo-700 dark:text-indigo-400 tracking-tight flex items-center gap-1.5">
                               <History className="h-4 w-4 text-indigo-600" />
-                              <span>Past History of the Caller</span>
+                              <span>
+                                {hasAppointmentScreening({
+                                  ...bookedAppointment,
+                                  screeningData: bookedAppointment?.screeningData || result?.screeningData,
+                                  screeningId: bookedAppointment?.screeningId || result?.screeningId,
+                                })
+                                  ? "3. Past Calls & Visits"
+                                  : "2. Past Calls & Visits"}
+                              </span>
                             </h4>
                             <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-bold bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 text-indigo-700 dark:text-indigo-300">
                               <span>Recorded Calls</span>
@@ -4878,118 +4911,24 @@ ${historySection}`;
                 ) : (
                   /* --- APPOINTMENT BOOKING FORM --- */
                   <form onSubmit={handleConfirmBooking} className="space-y-3">
-                    {/* Compact Top Controls: Facility + Consultation Type + Consultation Date */}
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-                      {/* Facility Selector (No enclosing box, flat & clean) */}
-                      <div className="md:col-span-5 space-y-1">
-                        {lockedForwardFacilityName ? (
-                          <>
-                            <div className="flex items-center justify-between">
-                              <label className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
-                                <Building2 className="h-3.5 w-3.5 text-emerald-600" />
-                                <span>Facility (Locked to Dispatch)</span>
-                              </label>
-                            </div>
-                            <div className="w-full rounded-lg border border-emerald-400/70 bg-emerald-50/60 dark:bg-emerald-950/30 px-2.5 py-2 text-xs font-bold text-foreground flex items-center justify-between gap-2">
-                              <span className="truncate">{lockedForwardFacilityName}</span>
-                              {lockedFacilityObj?.distance_km != null && Number(lockedFacilityObj.distance_km) > 0 && (
-                                <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
-                                  ~{formatApproxKm(lockedFacilityObj.distance_km)} km
-                                </span>
-                              )}
-                            </div>
-                          </>
-                        ) : isBookable ? (
-                          <>
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-[10.5px] font-bold uppercase tracking-wider text-foreground">
-                                Booking Facility
-                              </label>
-                              <span className="text-[10px] text-muted-foreground font-medium">
-                                {availableFacilities.length} · Nearest first
-                              </span>
-                            </div>
-                            <div className="relative">
-                              <select
-                                value={selectedFacility?.id || selectedFacility?.name || ""}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  const found = availableFacilities.find(
-                                    (f) => String(f.id) === val || f.name === val
-                                  );
-                                  if (found) setSelectedFacility(found);
-                                }}
-                                className="w-full rounded-lg border border-border bg-card px-2.5 py-2 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-orange-500 transition cursor-pointer appearance-none pr-8"
-                              >
-                                {availableFacilities.length === 0 ? (
-                                  <option value="" disabled>No facilities accepting in this category</option>
-                                ) : (
-                                  availableFacilities.map((f, idx) => {
-                                    const hasDist = f.distance_km != null && Number(f.distance_km) > 0;
-                                    const distStr = hasDist ? `${formatApproxKm(f.distance_km)} km` : "";
-                                    const distBadge = distStr ? (idx === 0 ? `★ ${distStr} · ` : `${distStr} · `) : "";
-                                    const area = f.district && !/^(NA|N\/A|0|null|undefined|-+)$/i.test(String(f.district).trim()) ? ` (${f.district})` : "";
-                                    const isOptionDisabled = Boolean(currentAgent?.isTestAccount) && !String(f?.name || "").toLowerCase().includes("test dispensary");
-                                    return (
-                                      <option key={f.id || f.name || idx} value={f.id || f.name} disabled={isOptionDisabled}>
-                                        {distBadge}{f.name}{area}
-                                      </option>
-                                    );
-                                  })
-                                )}
-                              </select>
-                              <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-muted-foreground">
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              </div>
-                            </div>
-                            {selectedFacility && !isFacilityAccepting(selectedFacility) && (
-                              <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-rose-100/90 text-rose-900 text-[10.5px] font-semibold border border-rose-300">
-                                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
-                                <span>Facility is currently Offline in Settings</span>
-                              </div>
-                            )}
-                          </>
-                        ) : null}
-                      </div>
-
-                      {/* Consultation Type */}
-                      <div className="md:col-span-4 space-y-1">
-                        <label className="block text-[10.5px] font-bold text-foreground uppercase tracking-wider">
-                          Consultation Type
-                        </label>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {[
-                            { value: "Regular OPD Consultation", label: "Regular OPD" },
-                            { value: "Non-Clinical Visit", label: "Non-Clinical" },
-                          ].map((item) => {
-                            const isSelected = apptType === item.value;
-                            return (
-                              <button
-                                key={item.value}
-                                type="button"
-                                onClick={() => {
-                                  setApptType(item.value);
-                                  if (item.value === "Non-Clinical Visit") {
-                                    setApptDepartment("Non-Clinical Visit");
-                                  } else {
-                                    setApptDepartment("General Medicine / Primary Care OPD");
-                                  }
-                                }}
-                                className={`rounded-lg py-2 px-2 text-[11px] font-bold transition text-center cursor-pointer border whitespace-nowrap ${
-                                  isSelected
-                                    ? "bg-amber-700 text-white border-amber-700 shadow-2xs"
-                                    : "bg-secondary/40 hover:bg-secondary border-border/80 text-muted-foreground hover:text-foreground"
-                                }`}
-                              >
-                                {item.label}
-                              </button>
-                            );
-                          })}
+                    {/* Compact Top Controls: Selected Facility + Date */}
+                    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground block">
+                          Selected Dispensary
+                        </span>
+                        <div className="rounded-lg border border-emerald-400/60 bg-emerald-50/60 dark:bg-emerald-950/30 px-3 py-2 text-xs font-bold text-foreground flex items-center gap-2">
+                          <Building2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate">
+                            {lockedForwardFacilityName && !result?.isPreventiveScreening
+                              ? lockedForwardFacilityName
+                              : selectedFacility?.name || facilityDisplayName || "Selected Facility"}
+                          </span>
                         </div>
                       </div>
 
                       {/* Consultation Date */}
-                      <div className="md:col-span-3 space-y-1">
+                      <div className="sm:w-64 space-y-1 shrink-0">
                         <div className="flex items-center justify-between gap-1">
                           <label className="text-[10.5px] font-bold text-foreground uppercase tracking-wider">
                             Date
@@ -5167,7 +5106,19 @@ ${historySection}`;
                       ) : null}
 
                       {/* Wide, Clean & Readable 3-Minute Slot Grid */}
-                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-1.5 border border-border/50 rounded-xl p-2 bg-background/50 max-h-[240px] overflow-y-auto">
+                      <div
+                        ref={(el) => {
+                          if (el && appointmentModalOpen && !showTokenSuccess) {
+                            const targetBtn = el.querySelector('[data-selected-slot="true"]') || el.querySelector('[data-available-slot="true"]');
+                            if (targetBtn && typeof targetBtn.scrollIntoView === "function") {
+                              requestAnimationFrame(() => {
+                                targetBtn.scrollIntoView({ block: "center", behavior: "auto" });
+                              });
+                            }
+                          }
+                        }}
+                        className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-1.5 border border-border/50 rounded-xl p-2 bg-background/50 max-h-[340px] overflow-y-auto"
+                      >
                         {ALL_OPD_TIME_SLOTS.map((slot) => {
                           const isLunch = isLunchSlot(slot);
                           const isWeekend = isWeekendOrHoliday(apptDate);
@@ -5183,6 +5134,8 @@ ${historySection}`;
                             <button
                               key={slot}
                               type="button"
+                              data-selected-slot={isSelected ? "true" : undefined}
+                              data-available-slot={!isDisabled ? "true" : undefined}
                               disabled={isDisabled}
                               onClick={() => !isDisabled && setApptTimeSlot(slot)}
                               className={`rounded-lg py-1.5 px-1.5 text-[9.5px] font-semibold transition text-center border flex flex-col items-center justify-center gap-0.5 shadow-2xs ${
@@ -5329,7 +5282,6 @@ ${historySection}`;
                         onClick={() => {
                           setAppointmentModalOpen(false);
                           setShowTokenSuccess(false);
-                          setBookedAppointment(null);
                         }}
                         className="rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 px-5 py-2 text-xs font-bold text-white shadow-md hover:from-orange-700 hover:to-amber-700 transition cursor-pointer"
                       >
@@ -5344,7 +5296,6 @@ ${historySection}`;
                       onClick={() => {
                         setAppointmentModalOpen(false);
                         setShowTokenSuccess(false);
-                        setBookedAppointment(null);
                       }}
                       className="rounded-xl border border-border/80 px-4 py-2 text-xs font-bold text-foreground hover:bg-secondary transition cursor-pointer"
                     >
@@ -5362,19 +5313,25 @@ ${historySection}`;
                           ? "Selected facility is currently offline"
                           : currentDispensaryAvailability.totalDoctors > 0 && !currentDispensaryAvailability.isAvailable
                           ? `All doctors at ${targetFacilityName} are unavailable on ${apptDate}. Bookings closed.`
+                          : bookedAppointment?.tokenNo
+                          ? "Update Appointment"
                           : "Confirm & Book Appointment"
                       }
-                      className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 px-5 py-2.5 text-xs sm:text-sm font-bold text-white transition shadow-md active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
+                      className={`flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold text-white transition shadow-md active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${
+                        bookedAppointment?.tokenNo
+                          ? "bg-emerald-600 hover:bg-emerald-700"
+                          : "bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700"
+                      }`}
                     >
                       {isBookingSubmitting ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
-                          <span>Generating Token...</span>
+                          <span>{bookedAppointment?.tokenNo ? "Updating Appointment..." : "Generating Token..."}</span>
                         </>
                       ) : (
                         <>
                           <CalendarCheck className="h-4 w-4" />
-                          <span>Confirm & Book Appointment</span>
+                          <span>{bookedAppointment?.tokenNo ? "Update Appointment" : "Confirm & Book Appointment"}</span>
                         </>
                       )}
                     </button>

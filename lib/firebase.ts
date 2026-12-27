@@ -80,6 +80,20 @@ export const casesSettingsFirebaseConfig = {
   measurementId: process.env.NEXT_PUBLIC_CASES_SETTINGS_FIREBASE_MEASUREMENT_ID || "G-Q032RRRGWJ",
 };
 
+// ==============================================================================
+// 5. DEDICATED PREVENTIVE SCREENING FIREBASE PROJECT (ekms-screening)
+// Services: Preventive Health Screening Records & Serial Counters
+// ==============================================================================
+export const screeningFirebaseConfig = {
+  apiKey: process.env.NEXT_PUBLIC_SCREENING_FIREBASE_API_KEY || "AIzaSyChAmju4DgjWYz2utx8Cda0yttYVmpy_d8",
+  authDomain: process.env.NEXT_PUBLIC_SCREENING_FIREBASE_AUTH_DOMAIN || "ekms-screening.firebaseapp.com",
+  projectId: process.env.NEXT_PUBLIC_SCREENING_FIREBASE_PROJECT_ID || "ekms-screening",
+  storageBucket: process.env.NEXT_PUBLIC_SCREENING_FIREBASE_STORAGE_BUCKET || "ekms-screening.firebasestorage.app",
+  messagingSenderId: process.env.NEXT_PUBLIC_SCREENING_FIREBASE_MESSAGING_SENDER_ID || "118312597496",
+  appId: process.env.NEXT_PUBLIC_SCREENING_FIREBASE_APP_ID || "1:118312597496:web:89b44763d5479b397e480d",
+  measurementId: process.env.NEXT_PUBLIC_SCREENING_FIREBASE_MEASUREMENT_ID || "G-8Y1CM1HZEW",
+};
+
 // ------------------------------------------------------------------------------
 // Instance Initializations with Persistent IndexedDB Client Caching
 // ------------------------------------------------------------------------------
@@ -177,6 +191,21 @@ export const casesSettingsDb = (() => {
   }
 })();
 
+// 5. Dedicated Preventive Screening App (ekms-screening)
+export const screeningApp =
+  getApps().find((a) => a.name === "ScreeningApp") ||
+  initializeApp(screeningFirebaseConfig, "ScreeningApp");
+export const screeningDb = (() => {
+  try {
+    return initializeFirestore(screeningApp, {
+      localCache: createOptimizedFirestoreCache(),
+      experimentalAutoDetectLongPolling: true,
+    });
+  } catch (e) {
+    return getFirestore(screeningApp);
+  }
+})();
+
 // Secondary auth for non-destructive user account creations
 export const getSecondaryAuth = () => {
   try {
@@ -246,3 +275,4 @@ export const getBookingDb = () => getActiveBookingDb();
 export const getCasesSettingsDb = () => casesSettingsDb;
 export const getCrmFirestoreDb = () => casesSettingsDb;
 export const getEkmsFirestoreDb = () => db;
+export const getScreeningFirestoreDb = () => screeningDb;

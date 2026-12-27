@@ -15,7 +15,7 @@ import {
 import { bookingDb, getBookingDb, getOldBookingDb, db } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
-import { AppointmentRecord, isDispensaryMatch, AppointmentVitals, isNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
+import { AppointmentRecord, isDispensaryMatch, AppointmentVitals, isNonClinicalAppointment, isPreventiveScreeningAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
 import { logUserActivity } from "@/lib/activityLogger";
 import { createDispensaryNotification } from "@/lib/notificationService";
 import { syncAppointmentUpdateToSheet } from "@/lib/googleSheetsSync";
@@ -168,9 +168,10 @@ export default function ReceptionDeskPage() {
   }, [appointments, isTestAccount, isDispensaryStaff, staffDispensary, userProfile?.dispensaryId, selectedDate]);
 
   // Filtered by search & queue tab
-  // Arrival Queue: strictly appointments pending arrival & reception check-in
+  // Arrival Queue: strictly appointments pending arrival & reception check-in (exclude Preventive Screening which goes directly to Doctor)
   const queuePatients = useMemo(() => {
     return scopedList.filter((a) => {
+      if (isPreventiveScreeningAppointment(a)) return false;
       const stage = getEffectiveAppointmentStage(a);
       const isAlreadyCheckedInOrDone = Boolean(
         stage !== "scheduled" ||
@@ -192,6 +193,7 @@ export default function ReceptionDeskPage() {
   // Checked-In: appointments that have completed reception check-in and forwarded to doctor / pharmacist / completed
   const checkedInPatients = useMemo(() => {
     return scopedList.filter((a) => {
+      if (isPreventiveScreeningAppointment(a)) return false;
       const stage = getEffectiveAppointmentStage(a);
       return stage === "with_doctor" || stage === "with_pharmacist" || stage === "completed";
     });
@@ -402,7 +404,7 @@ export default function ReceptionDeskPage() {
       {/* 1. Header (Clean without box) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Dispensary Reception Desk</h1>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Dispensary Registration Desk</h1>
         </div>
 
         {staffDispensary && (
@@ -638,10 +640,10 @@ export default function ReceptionDeskPage() {
                         setSummaryModalOpen(true);
                       }}
                       className="px-2.5 py-1 text-blue-700 hover:bg-blue-50 border border-blue-200 bg-blue-50/40 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer active:scale-95"
-                      title={isNonClinicalAppointment(app) ? "View Non-Clinical Summary" : "View Clinical Summary"}
+                      title={isNonClinicalAppointment(app) ? "View Non-Clinical Summary" : "View Case Summary"}
                     >
                       <FileText className="w-3.5 h-3.5 text-blue-600" />
-                      <span>{isNonClinicalAppointment(app) ? "Non-Clinical summary" : "Clinical summary"}</span>
+                      <span>{isNonClinicalAppointment(app) ? "Non-Clinical summary" : "Case summary"}</span>
                     </button>
 
                     {isCompleted ? (

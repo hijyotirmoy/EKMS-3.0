@@ -31,6 +31,7 @@ import {
   CalendarCheck,
   Edit3,
   FileText,
+  HeartPulse,
 } from "lucide-react";
 import { toast } from "sonner";
 import { urgencyStyle, normalizeUrgency } from "@/lib/api";
@@ -488,6 +489,8 @@ export const TriageResultPanel = ({
   isFreshTriage = false,
   isCrmPage = false,
   isAppointmentTab = false,
+  hideTopScreeningSummary = false,
+  onStartScreening,
 }) => {
   const { triage: t = {}, nearest_facilities: facs = [], resolved_location: loc = null } = result || {};
   const s = urgencyStyle(t?.urgency_level || "Mild");
@@ -603,7 +606,7 @@ export const TriageResultPanel = ({
 
       setSearchedFacilities(data.nearest_facilities || []);
       setSearchedLocation(data.resolved_location || null);
-      setVisibleFacilityCount(6);
+      setVisibleFacilityCount(10);
       setDrawerVisibleCount(6);
 
       // Only pass 6-digit numeric string to pincode; place names go to city / town!
@@ -688,7 +691,7 @@ export const TriageResultPanel = ({
       if (res.ok) {
         const data = await res.json();
         setSearchedFacilities(data.nearest_facilities || []);
-        setVisibleFacilityCount(6);
+        setVisibleFacilityCount(10);
         setDrawerVisibleCount(6);
 
         const resolved = data.resolved_location || {
@@ -999,7 +1002,7 @@ export const TriageResultPanel = ({
     return result;
   }, [directiveIds]);
 
-  const [visibleFacilityCount, setVisibleFacilityCount] = useState(6);
+  const [visibleFacilityCount, setVisibleFacilityCount] = useState(10);
   const [drawerVisibleCount, setDrawerVisibleCount] = useState(6);
 
   // Reset manual directive when a new case is selected or location/pincode is searched
@@ -1165,16 +1168,23 @@ export const TriageResultPanel = ({
 
   const isFacilityBooked = (f) => {
     if (!f || !f.name) return false;
-    const bookedName = (
+    const rawBooked =
       bookedStatus?.facilityName ||
       bookedStatus?.dispensaryName ||
-      bookedStatus?.facilityShortName ||
       result?.booked_appointment?.facilityName ||
       result?.booked_appointment?.dispensaryName ||
-      result?.booked_appointment?.facilityShortName ||
-      ""
-    ).toLowerCase().trim();
+      "";
+    const bookedName = rawBooked.toLowerCase().trim();
     if (!bookedName) return false;
+    const genericCategoryNames = new Set([
+      "esis dispensary",
+      "esic hospital",
+      "district hospital",
+      "govt district hospital",
+      "tie-up hospital",
+      "tie-up facility",
+    ]);
+    if (genericCategoryNames.has(bookedName)) return false;
     const currentName = f.name.toLowerCase().trim();
     return bookedName === currentName || bookedName.includes(currentName) || currentName.includes(bookedName);
   };
@@ -1289,11 +1299,21 @@ export const TriageResultPanel = ({
   const dynamicFacilities = useMemo(() => {
     let rawList = [...(effectiveRawFacs || [])];
 
-    // Guarantee: Ensure ALL facilities accepting bookings are included, regardless of caller location / pincode
+    // Guarantee: Ensure ALL facilities accepting bookings (or matching live search text) are included
     const allKnown = Array.isArray(liveFacilities) && liveFacilities.length > 0
       ? liveFacilities
       : (Array.isArray(facilitiesCacheData) ? facilitiesCacheData : []);
-    const acceptingAll = allKnown.filter((f) => isFacilityAccepting(f));
+    const liveQ = searchPincode.toLowerCase().trim();
+    const isLiveTextFilter = Boolean(liveQ && searchedLocation?.pincode !== liveQ);
+    const acceptingAll = allKnown.filter(
+      (f) =>
+        isFacilityAccepting(f) ||
+        (isLiveTextFilter &&
+          ((f.name && f.name.toLowerCase().includes(liveQ)) ||
+            (f.district && f.district.toLowerCase().includes(liveQ)) ||
+            (f.address && f.address.toLowerCase().includes(liveQ)) ||
+            (f.pincode && String(f.pincode).toLowerCase().includes(liveQ))))
+    );
     const rawIds = new Set(rawList.flatMap((f) => [f.id, f.name, (f.name || "").toLowerCase().trim()]).filter(Boolean));
     for (const af of acceptingAll) {
       const afNameLower = (af.name || "").toLowerCase().trim();
@@ -1443,7 +1463,18 @@ export const TriageResultPanel = ({
       }
     }
 
-    return dedupedFacs.map((f) => ({
+    const finalFacs = isLiveTextFilter
+      ? dedupedFacs.filter(
+          (f) =>
+            (f.name && f.name.toLowerCase().includes(liveQ)) ||
+            (f.district && f.district.toLowerCase().includes(liveQ)) ||
+            (f.address && f.address.toLowerCase().includes(liveQ)) ||
+            (f.pincode && String(f.pincode).toLowerCase().includes(liveQ)) ||
+            (getTag(f) && getTag(f).toLowerCase().includes(liveQ))
+        )
+      : dedupedFacs;
+
+    return finalFacs.map((f) => ({
       ...f,
       facility_tag: getTag(f),
       category_style: getCategoryStyle(f),
@@ -1461,6 +1492,8 @@ export const TriageResultPanel = ({
     result,
     availabilityVersion,
     liveFacilities,
+    searchPincode,
+    searchedLocation?.pincode,
   ]);
 
   const modalDrawerFacilities = useMemo(() => {
@@ -1832,8 +1865,8 @@ export const TriageResultPanel = ({
 
   return (
     <div className="space-y-5 rise w-full max-w-full min-w-0" data-testid="triage-result">
-      {/* Top Clinical/Outcome Section: ONLY rendered for Clinical cases (Hidden for Non-Clinical enquiries as requested) */}
-      {!isAppointmentTab && !isNonClinical && (
+      {/* Top Clinical/Outcome Section: ONLY rendered for Clinical cases (Hidden for Non-Clinical & Preventive Screening) */}
+      {!isAppointmentTab && !isNonClinical && !result?.isPreventiveScreening && (
         <div
           className={`panel overflow-hidden transition-all duration-300 ${
             activeDirective.panelLightTint || "bg-card border-border"
@@ -1900,6 +1933,21 @@ export const TriageResultPanel = ({
                     <Stethoscope className="h-3.5 w-3.5" /> {activeDirective.badge || "ESIS DISPENSARY"}
                   </span>
                 )}
+                {result?.screeningData ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-300 bg-teal-50 px-3 py-1 text-xs font-bold text-teal-800">
+                    <HeartPulse className="h-3.5 w-3.5 text-teal-600" />
+                    Screening Attached
+                  </span>
+                ) : onStartScreening ? (
+                  <button
+                    type="button"
+                    onClick={onStartScreening}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-teal-600 bg-teal-600 hover:bg-teal-700 px-3.5 py-1 text-xs font-extrabold text-white shadow-sm ring-2 ring-teal-500/25 cursor-pointer transition active:scale-95"
+                  >
+                    <HeartPulse className="h-3.5 w-3.5 text-white" />
+                    <span>+ Add Preventive Screening</span>
+                  </button>
+                ) : null}
               </div>
             </div>
           </div>
@@ -1911,47 +1959,47 @@ export const TriageResultPanel = ({
           {/* Unified Clinical Assessment & Action items directly inside Triage outcome panel (Clean & Flat, no boxes) */}
           <div className="mt-4 space-y-3 border-t border-border/60 pt-3">
 
-            {/* 1. Clinical Assessment Overview (Flat 2-column grid without boxes, bold titles & regular answers) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
+            {/* 1. Clinical Assessment Overview (Compact flat 2-column grid without boxes) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[11px]">
               <div>
-                <span className="text-[11px] uppercase font-bold tracking-wider text-foreground block">
+                <span className="text-[10px] uppercase font-bold tracking-wider text-foreground block">
                   {isNonClinical ? "Enquiry Type" : "Chief Complaint"}
                 </span>
                 {isNonClinical ? (
-                  <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
+                  <span className="font-normal text-foreground/90 text-xs mt-0.5 block">
                     {nonClinEnquiryType}
                   </span>
                 ) : callerProblems && callerProblems.length > 1 ? (
                   <div className="space-y-0.5 mt-0.5">
                     {callerProblems.map((prob, idx) => (
-                      <div key={idx} className="flex items-center gap-1.5 font-normal text-foreground/90 text-xs sm:text-sm">
+                      <div key={idx} className="flex items-center gap-1.5 font-normal text-foreground/90 text-xs">
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
                         <span>{prob}</span>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
+                  <span className="font-normal text-foreground/90 text-xs mt-0.5 block">
                     {primaryComplaint}
                   </span>
                 )}
               </div>
 
               <div>
-                <span className="text-[11px] uppercase font-bold tracking-wider text-foreground block">
+                <span className="text-[10px] uppercase font-bold tracking-wider text-foreground block">
                   {isNonClinical ? "Chief Complaint / Issue" : "Assessed Severity & Duration"}
                 </span>
-                <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
+                <span className="font-normal text-foreground/90 text-xs mt-0.5 block">
                   {isNonClinical ? nonClinChiefIssue : severityAndDuration}
                 </span>
               </div>
 
               {!isNonClinical && detectedComorbidities ? (
                 <div>
-                  <span className="text-[11px] uppercase font-bold tracking-wider text-foreground block">
+                  <span className="text-[10px] uppercase font-bold tracking-wider text-foreground block">
                     Comorbidity
                   </span>
-                  <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
+                  <span className="font-normal text-foreground/90 text-xs mt-0.5 block">
                     {detectedComorbidities}
                   </span>
                 </div>
@@ -1959,94 +2007,150 @@ export const TriageResultPanel = ({
 
               {!isNonClinical && detectedAssociated && detectedAssociated.length > 0 ? (
                 <div>
-                  <span className="text-[11px] uppercase font-bold tracking-wider text-foreground block">
+                  <span className="text-[10px] uppercase font-bold tracking-wider text-foreground block">
                     Associated Symptoms
                   </span>
-                  <span className="font-normal text-foreground/90 text-xs sm:text-sm mt-0.5 block">
+                  <span className="font-normal text-foreground/90 text-xs mt-0.5 block">
                     {Array.isArray(detectedAssociated) ? detectedAssociated.join(", ") : detectedAssociated}
                   </span>
                 </div>
               ) : null}
+
+              {!isNonClinical && (
+                <div data-testid="triage-red-flags-box">
+                  <span className="text-[10px] uppercase font-bold tracking-wider text-foreground block">
+                    Clinical Red Flags Assessment
+                  </span>
+                  {allRedFlags.length > 0 ? (
+                    <span
+                      className="font-medium text-red-700 dark:text-red-300 text-xs mt-0.5 block"
+                      data-testid="triage-red-flags-list"
+                    >
+                      {allRedFlags.join(" • ")}
+                    </span>
+                  ) : (
+                    <span className="font-normal text-emerald-700 dark:text-emerald-300 text-xs mt-0.5 block">
+                      No acute red-flag signs detected
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* 2. Red Flags OR Non-Clinical Remarks (Clean flat section, bold title & regular answers) */}
-            {isNonClinical ? (
-              nonClinRemarks && nonClinRemarks.trim() ? (
-                <div
-                  className="border-t border-border/60 pt-2.5"
-                  data-testid="non-clinical-remarks-box"
-                >
-                  <div className="mb-1 flex items-center justify-between">
-                    <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                      <FileText className="h-3.5 w-3.5 text-indigo-600" />
-                      Remarks / Action Taken
-                    </p>
-                    <span className="rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase bg-indigo-600 text-white">
-                      Note
-                    </span>
-                  </div>
-                  <p className="text-xs sm:text-sm font-normal text-foreground/90 whitespace-pre-line">
-                    {nonClinRemarks}
-                  </p>
-                </div>
-              ) : null
-            ) : (
+            {isNonClinical && nonClinRemarks && nonClinRemarks.trim() ? (
               <div
                 className="border-t border-border/60 pt-2.5"
-                data-testid="triage-red-flags-box"
+                data-testid="non-clinical-remarks-box"
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <p
-                    className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${
-                      allRedFlags.length > 0
-                        ? "text-red-700 dark:text-red-400"
-                        : "text-emerald-700 dark:text-emerald-300"
-                    }`}
-                  >
-                    {allRedFlags.length > 0 ? (
-                      <>
-                        <ShieldAlert className="h-3.5 w-3.5 text-red-600" />
-                        Clinical Red Flags Detected ({allRedFlags.length} points)
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                        Clinical Red Flags Assessment
-                      </>
-                    )}
+                <div className="mb-1 flex items-center justify-between">
+                  <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                    <FileText className="h-3.5 w-3.5 text-indigo-600" />
+                    Remarks / Action Taken
                   </p>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
-                      allRedFlags.length > 0
-                        ? "bg-red-600 text-white"
-                        : "bg-emerald-600 text-white"
-                    }`}
-                  >
-                    {allRedFlags.length > 0 ? "High Alert" : "Stable"}
+                  <span className="rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase bg-indigo-600 text-white">
+                    Note
                   </span>
                 </div>
+                <p className="text-xs font-normal text-foreground/90 whitespace-pre-line">
+                  {nonClinRemarks}
+                </p>
+              </div>
+            ) : null}
 
-                {allRedFlags.length > 0 ? (
-                  <ul
-                    className="space-y-1 text-xs sm:text-sm text-red-700 dark:text-red-300"
-                    data-testid="triage-red-flags-list"
+            {/* 2. Preventive Health Screening Summary (Below Clinical Summary, no screening number) */}
+            {result?.screeningData && (
+              <div className="border-t border-border/60 pt-2.5 space-y-1 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-teal-900 flex items-center gap-1.5">
+                    <HeartPulse className="h-3.5 w-3.5 text-teal-600" />
+                    Preventive Health Screening Summary
+                  </span>
+                  <span
+                    className={`font-extrabold ${
+                      result.screeningData.overallOutcome === "screen_positive"
+                        ? "text-rose-600"
+                        : "text-emerald-700"
+                    }`}
                   >
-                    {allRedFlags.map((flag, idx) => (
-                      <li
-                        key={idx}
-                        className="flex items-start gap-2"
-                      >
-                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-red-600" />
-                        <span className="font-normal leading-snug">{flag}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="flex items-center gap-1.5 text-xs font-normal text-emerald-700 dark:text-emerald-300">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                    <span>No acute red-flag hemodynamic signs detected from caller inquiry.</span>
-                  </div>
-                )}
+                    {result.screeningData.overallOutcome === "screen_positive"
+                      ? `SCREEN-POSITIVE (${result.screeningData.riskLevel})`
+                      : "SCREEN-NEGATIVE"}
+                  </span>
+                </div>
+                {(() => {
+                  const SHORT_LABELS = {
+                    tb_cough_2w: "Cough >2 wks",
+                    tb_hemoptysis: "Blood in sputum",
+                    tb_breathless: "Shortness of breath",
+                    tb_chest_pain: "Chest pain",
+                    tb_fever: "Fever",
+                    tb_night_sweats: "Night sweats",
+                    tb_weight_loss: "Weight loss",
+                    tb_appetite_loss: "Loss of appetite",
+                    tb_fatigue: "Fatigue",
+                    tb_neck_swelling: "Neck swelling",
+                    tb_history_contact: "Past TB / contact",
+                    an_tiredness: "Tiredness / weakness",
+                    an_palpitations: "Breathlessness / palpitations",
+                    an_paleness: "Pale skin / eyelids",
+                    an_female_risk: "Menstrual / maternal risk",
+                    an_low_animal_diet: "Low animal-food diet",
+                    ncd_age_30_plus: "Age ≥ 30 yrs",
+                    ncd_tobacco: "Tobacco use",
+                    ncd_alcohol: "Weekly alcohol",
+                    ncd_physical_activity: "Low physical activity",
+                    ncd_family_history: "Family history",
+                    ncd_known_dx: "Known HTN / Diabetes",
+                    ncd_on_meds: "On HTN/DM/Heart meds",
+                    ncd_warning_signs: "Warning signs",
+                  };
+                  const flagged = Array.isArray(result.screeningData.flaggedQuestions)
+                    ? result.screeningData.flaggedQuestions
+                    : [];
+                  const byDomain = (d) =>
+                    flagged
+                      .filter((f) => f.domain === d)
+                      .map((f) => SHORT_LABELS[f.id] || f.question)
+                      .join(", ");
+                  const tbList = byDomain("tb");
+                  const anList = byDomain("anaemia");
+                  const ncdList = byDomain("ncd");
+
+                  return (
+                    <div className="space-y-0.5 text-[11px] text-slate-700 leading-snug">
+                      <div>
+                        <strong className="text-slate-900">TB:</strong>{" "}
+                        {result.screeningData.tbRiskFlagged ? (
+                          <span className="text-rose-700 font-medium">
+                            Flagged ({result.screeningData.tbFlagCount}) — {tbList}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-700 font-medium">No risk</span>
+                        )}
+                      </div>
+                      <div>
+                        <strong className="text-slate-900">Anaemia:</strong>{" "}
+                        {result.screeningData.anaemiaRiskFlagged ? (
+                          <span className="text-amber-800 font-medium">
+                            Flagged ({result.screeningData.anaemiaFlagCount}) — {anList}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-700 font-medium">No risk</span>
+                        )}
+                      </div>
+                      <div>
+                        <strong className="text-slate-900">NCD:</strong>{" "}
+                        {result.screeningData.ncdRiskFlagged ? (
+                          <span className="text-blue-800 font-medium">
+                            Flagged ({result.screeningData.ncdFlagCount}) — {ncdList}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-700 font-medium">Low risk</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -2055,7 +2159,7 @@ export const TriageResultPanel = ({
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-black uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                   <SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
-                  <span>Recommended Referral &amp; Forwarding Channels</span>
+                  <span>Recommended Navigation</span>
                   {lockedDirectiveId && (
                     <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/80 px-2 py-0.5 rounded-full border border-amber-500/30">
                       🔒 Locked to {forwardedStatus?.shortName || forwardedStatus?.teamName || bookedStatus?.facilityName || "dispatched channel"}
@@ -2199,8 +2303,104 @@ export const TriageResultPanel = ({
       </div>
     )}
 
-      {/* CaseHandoverForwarding Portal: When in dedicated Appointment tab or Non-Clinical enquiry, keep portal mounted */}
-      {(isAppointmentTab || isNonClinical) && (
+      {/* Screening-only Outcome Card (when screening-only on Triage page) */}
+      {!isAppointmentTab && result?.isPreventiveScreening && result?.screeningData && !hideTopScreeningSummary && (
+        <div className="panel p-4 sm:p-5 space-y-2.5 border border-slate-200 bg-white rounded-2xl shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <span className="font-bold text-sm text-teal-900 flex items-center gap-1.5">
+              <HeartPulse className="h-4 w-4 text-teal-600" />
+              Preventive Health Screening Summary
+            </span>
+            <span
+              className={`text-xs font-extrabold ${
+                result.screeningData.overallOutcome === "screen_positive"
+                  ? "text-rose-600"
+                  : "text-emerald-700"
+              }`}
+            >
+              {result.screeningData.overallOutcome === "screen_positive"
+                ? `SCREEN-POSITIVE (${result.screeningData.riskLevel})`
+                : "SCREEN-NEGATIVE"}
+            </span>
+          </div>
+          {(() => {
+            const SHORT_LABELS = {
+              tb_cough_2w: "Cough >2 wks",
+              tb_hemoptysis: "Blood in sputum",
+              tb_breathless: "Shortness of breath",
+              tb_chest_pain: "Chest pain",
+              tb_fever: "Fever",
+              tb_night_sweats: "Night sweats",
+              tb_weight_loss: "Weight loss",
+              tb_appetite_loss: "Loss of appetite",
+              tb_fatigue: "Fatigue",
+              tb_neck_swelling: "Neck swelling",
+              tb_history_contact: "Past TB / contact",
+              an_tiredness: "Tiredness / weakness",
+              an_palpitations: "Breathlessness / palpitations",
+              an_paleness: "Pale skin / eyelids",
+              an_female_risk: "Menstrual / maternal risk",
+              an_low_animal_diet: "Low animal-food diet",
+              ncd_age_30_plus: "Age ≥ 30 yrs",
+              ncd_tobacco: "Tobacco use",
+              ncd_alcohol: "Weekly alcohol",
+              ncd_physical_activity: "Low physical activity",
+              ncd_family_history: "Family history",
+              ncd_known_dx: "Known HTN / Diabetes",
+              ncd_on_meds: "On HTN/DM/Heart meds",
+              ncd_warning_signs: "Warning signs",
+            };
+            const sd = result.screeningData;
+            const flagged = Array.isArray(sd.flaggedQuestions) ? sd.flaggedQuestions : [];
+            const byDomain = (d) =>
+              flagged
+                .filter((f) => f.domain === d)
+                .map((f) => SHORT_LABELS[f.id] || f.question)
+                .join(", ");
+            const tbList = byDomain("tb");
+            const anList = byDomain("anaemia");
+            const ncdList = byDomain("ncd");
+
+            return (
+              <div className="space-y-0.5 text-[11px] text-slate-700 leading-snug">
+                <div>
+                  <strong className="text-slate-900">TB:</strong>{" "}
+                  {sd.tbRiskFlagged ? (
+                    <span className="text-rose-700 font-medium">
+                      Flagged ({sd.tbFlagCount}){tbList ? ` — ${tbList}` : ""}
+                    </span>
+                  ) : (
+                    <span className="text-emerald-700 font-medium">No risk</span>
+                  )}
+                </div>
+                <div>
+                  <strong className="text-slate-900">Anaemia:</strong>{" "}
+                  {sd.anaemiaRiskFlagged ? (
+                    <span className="text-amber-800 font-medium">
+                      Flagged ({sd.anaemiaFlagCount}){anList ? ` — ${anList}` : ""}
+                    </span>
+                  ) : (
+                    <span className="text-emerald-700 font-medium">No risk</span>
+                  )}
+                </div>
+                <div>
+                  <strong className="text-slate-900">NCD:</strong>{" "}
+                  {sd.ncdRiskFlagged ? (
+                    <span className="text-blue-800 font-medium">
+                      Flagged ({sd.ncdFlagCount}){ncdList ? ` — ${ncdList}` : ""}
+                    </span>
+                  ) : (
+                    <span className="text-emerald-700 font-medium">Low risk</span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* CaseHandoverForwarding Portal: When in dedicated Appointment tab, Non-Clinical, or Preventive Screening, keep portal mounted */}
+      {(isAppointmentTab || isNonClinical || result?.isPreventiveScreening) && (
         <CaseHandoverForwarding
           currentAgent={currentAgent}
           result={result}
@@ -2458,7 +2658,7 @@ export const TriageResultPanel = ({
                               title={`Manage appointment booking for ${f.name}`}
                             >
                               <Edit3 className="h-3.5 w-3.5" />
-                              <span>Manage Booking</span>
+                              <span>Modify Booking</span>
                             </button>
                           ) : (
                             <button
@@ -2500,7 +2700,7 @@ export const TriageResultPanel = ({
               <div className="mt-4 flex justify-center">
                 <button
                   type="button"
-                  onClick={() => setVisibleFacilityCount((prev) => prev + 6)}
+                  onClick={() => setVisibleFacilityCount((prev) => prev + 10)}
                   className="inline-flex items-center justify-center gap-2 rounded-xl border border-primary/40 bg-primary/10 hover:bg-primary/20 text-primary px-6 py-2.5 text-xs font-bold transition-all duration-150 shadow-2xs hover:shadow-xs cursor-pointer active:scale-95"
                 >
                   <span>Load More</span>

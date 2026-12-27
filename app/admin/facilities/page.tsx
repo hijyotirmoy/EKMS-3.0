@@ -16,6 +16,13 @@ import { usePopup } from "@/context/PopupContext";
 import { Facility } from "@/lib/types";
 import { logUserActivity } from "@/lib/activityLogger";
 import { getCachedFacilities } from "@/lib/clientCache";
+import {
+  getFacilityAvailabilityMap,
+  updateFacilityAvailabilityKeys,
+  isFacilityAccepting,
+  normalizeFacilityKey,
+  syncFacilityAvailability,
+} from "@/lib/facilityAvailability";
 import * as XLSX from "xlsx";
 import {
   Building2,
@@ -42,9 +49,45 @@ export default function AdminFacilitiesPage() {
 
   // Filters
   const [typeFilter, setTypeFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "accepting" | "not_accepting">("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 50;
+
+  // Accepting / Not Accepting Status
+  const [availabilityMap, setAvailabilityMap] = useState<Record<string, boolean>>(() =>
+    getFacilityAvailabilityMap()
+  );
+
+  useEffect(() => {
+    syncFacilityAvailability();
+    const handleAvailChange = (e: any) => {
+      if (e?.detail && typeof e.detail === "object") {
+        setAvailabilityMap(e.detail);
+      } else {
+        setAvailabilityMap(getFacilityAvailabilityMap());
+      }
+    };
+    window.addEventListener("facility_availability_change", handleAvailChange);
+    return () => {
+      window.removeEventListener("facility_availability_change", handleAvailChange);
+    };
+  }, []);
+
+  const handleToggleBookingStatus = (fac: Facility) => {
+    const current = isFacilityAccepting(fac, availabilityMap);
+    const next = !current;
+    const deltaMap: Record<string, boolean> = {};
+    const key = normalizeFacilityKey(fac);
+    if (key) deltaMap[key] = next;
+    if (fac.name) {
+      deltaMap[fac.name.toLowerCase().trim()] = next;
+      deltaMap[fac.name] = next;
+    }
+    setAvailabilityMap((prev) => ({ ...prev, ...deltaMap }));
+    updateFacilityAvailabilityKeys(deltaMap);
+    toast.success(`${fac.name} marked as ${next ? "Accepting" : "Not Accepting"}`);
+  };
 
   // Bulk Selection
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -127,23 +170,27 @@ export default function AdminFacilitiesPage() {
     return { total, esic, nhm, esicDisp, esicHosp, esicTieup, esicBranch, nhmPhc, nhmChc, nhmSdh, nhmDh };
   }, [facilities]);
 
-  // Distinct Types for filter & dropdown
+  // Distinct Types for filter & dropdown (case-insensitive deduplication)
   const distinctTypes = useMemo(() => {
     const defaultTypes = [
       "ESIS Dispensary",
       "ESIC Hospital",
-      "ESIC Tie-up Hospital",
+      "ESIC Tie-Up Hospital",
       "Branch Office",
       "NHM PHC",
       "NHM CHC",
       "NHM SDH",
       "NHM DH",
     ];
-    const set = new Set<string>(defaultTypes);
+    const map = new Map<string, string>();
+    defaultTypes.forEach((t) => map.set(t.toLowerCase(), t));
     facilities.forEach((f) => {
-      if (f.type) set.add(f.type.trim());
+      const t = f.type?.trim();
+      if (t && !map.has(t.toLowerCase())) {
+        map.set(t.toLowerCase(), t);
+      }
     });
-    return Array.from(set).sort();
+    return Array.from(map.values()).sort();
   }, [facilities]);
 
   // Distinct Blocks
@@ -234,7 +281,13 @@ export default function AdminFacilitiesPage() {
     let list = facilities;
 
     if (typeFilter !== "all") {
-      list = list.filter((f) => f.type?.trim() === typeFilter);
+      list = list.filter((f) => f.type?.trim().toLowerCase() === typeFilter.toLowerCase());
+    }
+
+    if (statusFilter === "accepting") {
+      list = list.filter((f) => isFacilityAccepting(f, availabilityMap));
+    } else if (statusFilter === "not_accepting") {
+      list = list.filter((f) => !isFacilityAccepting(f, availabilityMap));
     }
 
     if (searchTerm.trim()) {
@@ -249,7 +302,7 @@ export default function AdminFacilitiesPage() {
     }
 
     return list;
-  }, [facilities, typeFilter, searchTerm]);
+  }, [facilities, typeFilter, statusFilter, availabilityMap, searchTerm]);
 
   const totalPages = Math.max(1, Math.ceil(filteredFacilities.length / itemsPerPage));
   const paginatedList = useMemo(() => {
@@ -725,6 +778,21 @@ export default function AdminFacilitiesPage() {
                 </option>
               ))}
             </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as any);
+                setCurrentPage(1);
+              }}
+              className="w-full sm:w-auto px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none font-semibold text-slate-700"
+            >
+              <option value="all">All Booking Status</option>
+              <option value="accepting">Accepting</option>
+              <option value="not_accepting">Not Accepting</option>
+            </select>
+            <span className="text-xs font-semibold text-slate-500 whitespace-nowrap px-1">
+              Showing {filteredFacilities.length} of {facilities.length}
+            </span>
           </div>
         </div>
 
@@ -769,19 +837,20 @@ export default function AdminFacilitiesPage() {
                 <th className="p-4">District</th>
                 <th className="p-4">State</th>
                 <th className="p-4 text-center">Coordinates</th>
+                <th className="p-4 text-center">Booking Status</th>
                 <th className="p-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-12 text-slate-400">
+                  <td colSpan={8} className="text-center py-12 text-slate-400">
                     Loading health facilities...
                   </td>
                 </tr>
               ) : paginatedList.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-12 text-slate-400">
+                  <td colSpan={8} className="text-center py-12 text-slate-400">
                     No facilities found matching your criteria.
                   </td>
                 </tr>
@@ -826,6 +895,30 @@ export default function AdminFacilitiesPage() {
                       ) : (
                         <span className="text-slate-300">—</span>
                       )}
+                    </td>
+                    <td className="p-4 text-center whitespace-nowrap">
+                      {(() => {
+                        const accepting = isFacilityAccepting(fac, availabilityMap);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBookingStatus(fac)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                              accepting
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                                : "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100"
+                            }`}
+                            title={`Click to mark ${fac.name} as ${accepting ? "Not Accepting" : "Accepting"}`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                accepting ? "bg-emerald-500" : "bg-rose-500"
+                              }`}
+                            />
+                            <span>{accepting ? "Accepting" : "Not Accepting"}</span>
+                          </button>
+                        );
+                      })()}
                     </td>
                     <td className="p-4 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1.5">

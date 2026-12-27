@@ -118,9 +118,27 @@ export interface AppointmentRecord {
   triageScore?: number | null;
   callType?: string;
   enquiryType?: string;
+  isPreventiveScreening?: boolean;
+  hasScreeningSummary?: boolean;
+  screeningId?: string;
+  screeningSummaryShort?: string;
+  screeningData?: any;
   chiefIssue?: string;
   remarks?: string;
   appointmentType?: string;
+}
+
+export function isPreventiveScreeningAppointment(data: any): boolean {
+  if (!data) return false;
+  if (data.isPreventiveScreening === true || data.skipRegistrationAndPharmacy === true) return true;
+  const dept = String(data.department || "").toLowerCase().trim();
+  const apptType = String(data.appointmentType || "").toLowerCase().trim();
+  const purpose = String(data.purpose || "").toLowerCase().trim();
+  return (
+    dept.includes("preventive screening") ||
+    apptType.includes("preventive screening") ||
+    purpose.startsWith("[preventive screening]")
+  );
 }
 
 export function isNonClinicalAppointment(data: any): boolean {
@@ -235,6 +253,7 @@ export function getEffectiveAppointmentStage(app: any): EffectiveAppointmentStag
   if (rawStatus === "cancelled") return "cancelled";
 
   const isNonClin = isNonClinicalAppointment(app);
+  const isScreening = isPreventiveScreeningAppointment(app);
 
   const hasDoctorConsulted = Boolean(
     app.doctorName ||
@@ -244,6 +263,17 @@ export function getEffectiveAppointmentStage(app: any): EffectiveAppointmentStag
     app.doctorNotes ||
     (app.prescriptions && Array.isArray(app.prescriptions) && app.prescriptions.length > 0)
   );
+
+  // 0. Preventive Screening appointments skip Registration Desk -> go directly to Doctor -> close directly by Doctor (skip Pharmacy)
+  if (isScreening) {
+    const isDone = Boolean(
+      rawStatus === "completed" ||
+      app.isCompleted ||
+      app.completedAt ||
+      hasDoctorConsulted
+    );
+    return isDone ? "completed" : "with_doctor";
+  }
 
   const hasDispensed = Boolean(
     app.dispensedAt ||

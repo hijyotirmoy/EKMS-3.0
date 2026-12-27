@@ -22,12 +22,18 @@ import {
   Building2,
   Zap,
   Link2,
+  HeartPulse,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, normalizeUrgency } from "@/lib/api";
 import { TriageResultPanel } from "./TriageResultPanel";
 import { EkmsAiChatArea } from "./EkmsAiChatArea";
 import { NonClinicalEnquiryForm } from "./NonClinicalEnquiryForm";
+import {
+  SCREENING_QUESTIONS,
+  isPreventiveScreeningEnabled,
+} from "@/lib/preventiveScreening";
+import TriageScreeningForm from "./TriageScreeningForm";
 import { UrgencyBadge } from "./UrgencyBadge";
 import { extractClinicalEntities } from "@/lib/clinicalAdaptiveEngine";
 import { broadcastEvent, sendIpToEkmsData } from "@/lib/broadcastSync";
@@ -167,6 +173,8 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
   const [historyPage, setHistoryPage] = useState(1);
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [isNonClinical, setIsNonClinical] = useState(false);
+  const [isScreening, setIsScreening] = useState(false);
+  const [screeningRecord, setScreeningRecord] = useState(null);
   const [nonClinicalForm, setNonClinicalForm] = useState({
     enquiryType: "NA",
     chiefIssue: "",
@@ -424,6 +432,13 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
           booked_appointment: c.booked_appointment || null,
           has_appointment: Boolean(c.booked_appointment),
           status: c.booked_appointment ? "booked" : (c.status || "call_only"),
+          call_type: c.call_type || c.intake?.call_type || "",
+          isNonClinical: Boolean(c.isNonClinical || c.intake?.isNonClinical || c.call_type === "non_clinical" || c.intake?.call_type === "non_clinical"),
+          isPreventiveScreening: Boolean(c.isPreventiveScreening || c.intake?.isPreventiveScreening),
+          hasScreeningSummary: Boolean(c.hasScreeningSummary || c.intake?.hasScreeningSummary || c.screeningData || c.intake?.screeningData || c.screeningId || c.intake?.screeningId),
+          screeningId: c.screeningId || c.intake?.screeningId || "",
+          screeningData: c.screeningData || c.intake?.screeningData || null,
+          enquiry_type: c.enquiry_type || c.intake?.enquiry_type || "",
         }))
       );
       setIsLookingUp(false);
@@ -629,10 +644,15 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
       }
     }, 3000);
 
-    // Immediate 0ms check on tab focus or visibility change
+    // Immediate 0ms check on tab focus or visibility change + quick 600ms catch-up if POST was still in flight
+    let focusCatchupTimer = null;
     const onFocus = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         checkCrmSync();
+        if (focusCatchupTimer) clearTimeout(focusCatchupTimer);
+        focusCatchupTimer = setTimeout(() => {
+          checkCrmSync();
+        }, 600);
       }
     };
     window.addEventListener("focus", onFocus);
@@ -641,6 +661,7 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
 
     return () => {
       clearInterval(interval);
+      if (focusCatchupTimer) clearTimeout(focusCatchupTimer);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("pageshow", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
@@ -883,9 +904,10 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
                 type="button"
                 onClick={() => {
                   setIsNonClinical(false);
+                  setIsScreening(false);
                 }}
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition cursor-pointer text-xs ${
-                  !isNonClinical
+                  !isNonClinical && !isScreening
                     ? "bg-white text-emerald-700 shadow-2xs border border-slate-200/80 dark:bg-card dark:text-emerald-400"
                     : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
                 }`}
@@ -898,9 +920,10 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
                 type="button"
                 onClick={() => {
                   setIsNonClinical(true);
+                  setIsScreening(false);
                 }}
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition cursor-pointer text-xs ${
-                  isNonClinical
+                  isNonClinical && !isScreening
                     ? "bg-indigo-600 text-white shadow-2xs border border-indigo-700 font-extrabold"
                     : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
                 }`}
@@ -909,6 +932,35 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
                 <HelpCircle className="w-3.5 h-3.5" />
                 <span>Non-Clinical</span>
               </button>
+              {isPreventiveScreeningEnabled() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsNonClinical(false);
+                    setIsScreening(true);
+                    // If agent already ran Clinical Triage, keep that Clinical result so Screening attaches to it
+                    setResult((prev) => {
+                      if (prev && !prev.isPreventiveScreening) {
+                        return prev;
+                      }
+                      try {
+                        sessionStorage.removeItem("ekms_active_case_forwarded");
+                        localStorage.removeItem("ekms_active_case_forwarded");
+                      } catch (e) {}
+                      return null;
+                    });
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition cursor-pointer text-xs ${
+                    isScreening
+                      ? "bg-emerald-600 text-white shadow-2xs border border-emerald-700 font-extrabold"
+                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                  }`}
+                  title="Preventive Health Screening (TB, Anaemia, NCD)"
+                >
+                  <HeartPulse className="w-3.5 h-3.5" />
+                  <span>Screening</span>
+                </button>
+              )}
             </div>
 
             <button
@@ -931,6 +983,8 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
               setCallerHistory([]);
               setHistoryPage(1);
               setIsNonClinical(false);
+              setIsScreening(false);
+              setScreeningRecord(null);
               setNonClinicalForm({ enquiryType: "NA", chiefIssue: "", remarks: "" });
               lastLookedUpRef.current = "";
               chatRef.current?.resetChat();
@@ -946,7 +1000,7 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
 
         {/* 1. Caller Demographic Fields - 2 in a row on mobile */}
         <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
-          {callerFoundInfo && (
+          {callerFoundInfo && (result ? callerHistory.length > 1 : callerHistory.length >= 1) && (
             <div className="col-span-2 sm:col-span-2 lg:col-span-4 flex items-center justify-between rounded-md bg-emerald-50 border border-emerald-400 px-3 py-1.5 text-xs text-emerald-950 font-bold shadow-2xs">
               <div className="flex items-center gap-2">
                 <UserCheck className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
@@ -1074,7 +1128,7 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
               className={inputCls}
               inputMode="numeric"
               pattern="[0-9]*"
-              value={sanitizeIpNumber(form.ip_number)}
+              value={form.ip_number || ""}
               onChange={(e) => {
                 const val = e.target.value.replace(/\D/g, ""); // Only numbers allowed, not text
                 setForm((f) => ({ ...f, ip_number: val }));
@@ -1112,13 +1166,100 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
           </Field>
         </div>
 
-        {/* 3. Complaint Notes & Adaptive Questioning OR Non-Clinical Form */}
+        {/* 3. Complaint Notes & Adaptive Questioning OR Non-Clinical Form OR Preventive Screening */}
         <div className="mt-4">
           <label className="field-label block mb-2">
-            {isNonClinical ? "Non-Clinical Enquiry Details" : "Complaint Notes & Adaptive Questioning"}
+            {isScreening
+              ? "Preventive Health Screening (TB • Anaemia • NCD)"
+              : isNonClinical
+                ? "Non-Clinical Enquiry Details"
+                : "Complaint Notes & Adaptive Questioning"}
           </label>
 
-          {isNonClinical ? (
+          {isScreening ? (
+            <TriageScreeningForm
+              form={form}
+              currentAgent={currentAgent}
+              hasClinicalTriage={Boolean(result && !result.isPreventiveScreening)}
+              onScreeningSaved={(saved) => {
+                setScreeningRecord(saved);
+                const flags = [
+                  saved.tbRiskFlagged ? `TB (${saved.tbFlagCount})` : null,
+                  saved.anaemiaRiskFlagged ? `Anaemia (${saved.anaemiaFlagCount})` : null,
+                  saved.ncdRiskFlagged ? `NCD (${saved.ncdFlagCount})` : null,
+                ].filter(Boolean);
+                const summaryShort = `${saved.screeningId} • ${
+                  saved.overallOutcome === "screen_positive" ? "Screen-Positive" : "Screen-Negative"
+                }${flags.length ? ` (${flags.join(", ")})` : ""}`;
+                const fullSummary = `[PREVENTIVE SCREENING - ${saved.screeningId}]\nBeneficiary: ${saved.name} (${saved.beneficiaryType})\nOutcome: ${
+                  saved.overallOutcome === "screen_positive" ? `SCREEN-POSITIVE (${saved.riskLevel})` : "SCREEN-NEGATIVE"
+                }\nFlags: ${flags.length ? flags.join(", ") : "None"}\nRecommended Pathway: ${saved.recommendedPathway}`;
+                const flaggedQuestions = SCREENING_QUESTIONS.filter(
+                  (q) => saved.answers?.[q.id] === q.riskAnswer
+                ).map((q) => ({
+                  id: q.id,
+                  domain: q.domain,
+                  question: q.question,
+                  answer: saved.answers[q.id],
+                }));
+                const screeningData = {
+                  screeningId: saved.screeningId,
+                  beneficiaryType: saved.beneficiaryType,
+                  overallOutcome: saved.overallOutcome,
+                  riskLevel: saved.riskLevel,
+                  tbRiskFlagged: saved.tbRiskFlagged,
+                  anaemiaRiskFlagged: saved.anaemiaRiskFlagged,
+                  ncdRiskFlagged: saved.ncdRiskFlagged,
+                  tbFlagCount: saved.tbFlagCount,
+                  anaemiaFlagCount: saved.anaemiaFlagCount,
+                  ncdFlagCount: saved.ncdFlagCount,
+                  urgentEscalation: saved.urgentEscalation,
+                  recommendedPathway: saved.recommendedPathway,
+                  flaggedQuestions,
+                  answers: saved.answers,
+                  channel: saved.channel,
+                };
+
+                setResult((prev) => {
+                  const hasExistingClinical = Boolean(prev && !prev.isPreventiveScreening);
+                  if (hasExistingClinical) {
+                    return {
+                      ...prev,
+                      hasScreeningSummary: true,
+                      screeningId: saved.screeningId,
+                      screeningSummaryShort: summaryShort,
+                      screeningData,
+                    };
+                  }
+                  try {
+                    sessionStorage.removeItem("ekms_active_case_forwarded");
+                    localStorage.removeItem("ekms_active_case_forwarded");
+                  } catch (e) {}
+                  return {
+                    ...(prev || {}),
+                    id: saved.screeningId,
+                    case_ref: saved.screeningId,
+                    case_id: saved.screeningId,
+                    isPreventiveScreening: true,
+                    hasScreeningSummary: true,
+                    screeningId: saved.screeningId,
+                    screeningSummaryShort: summaryShort,
+                    screeningData,
+                    clinical_summary: fullSummary,
+                    intake: {
+                      ...form,
+                      call_type: "preventive_screening",
+                      symptom_notes: summaryShort,
+                    },
+                    triage: {
+                      urgency_level: saved.overallOutcome === "screen_positive" ? "MODERATE" : "MILD",
+                      urgency_score: saved.overallOutcome === "screen_positive" ? 5 : 2,
+                    },
+                  };
+                });
+              }}
+            />
+          ) : isNonClinical ? (
             <NonClinicalEnquiryForm
               value={nonClinicalForm}
               onChange={(updated) => {
@@ -1170,33 +1311,35 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
         </div>
 
         {/* Run Triage CTA */}
-        <button
-          type={currentAgent ? "submit" : "button"}
-          data-testid="intake-form-submit-button"
-          onClick={(e) => {
-            if (!currentAgent) {
-              e.preventDefault();
-              toast.warning("Please sign in as an Agent or Admin to perform clinical triage.");
-              if (onOpenLogin) onOpenLogin();
-            }
-          }}
-          disabled={loading}
-          className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-bold text-primary-foreground transition-all duration-200 hover:brightness-110 active:scale-[0.99] disabled:opacity-60 cursor-pointer shadow-sm"
-        >
-          {loading ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" /> {isNonClinical ? "Finding facilities..." : "Analyzing the case..."}
-            </>
-          ) : isNonClinical ? (
-            <>
-              <Building2 className="h-4 w-4" /> See Available Facilities
-            </>
-          ) : (
-            <>
-              <Sparkles className="h-4 w-4" /> Run triage
-            </>
-          )}
-        </button>
+        {!isScreening && (
+          <button
+            type={currentAgent ? "submit" : "button"}
+            data-testid="intake-form-submit-button"
+            onClick={(e) => {
+              if (!currentAgent) {
+                e.preventDefault();
+                toast.warning("Please sign in as an Agent or Admin to perform clinical triage.");
+                if (onOpenLogin) onOpenLogin();
+              }
+            }}
+            disabled={loading}
+            className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-bold text-primary-foreground transition-all duration-200 hover:brightness-110 active:scale-[0.99] disabled:opacity-60 cursor-pointer shadow-sm"
+          >
+            {loading ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" /> {isNonClinical ? "Finding facilities..." : "Analyzing the case..."}
+              </>
+            ) : isNonClinical ? (
+              <>
+                <Building2 className="h-4 w-4" /> See Available Facilities
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-4 w-4" /> Run triage
+              </>
+            )}
+          </button>
+        )}
       </form>
 
       {/* Caller Consultation History (in the left half only!) */}
@@ -1206,6 +1349,7 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
           callerHistory={callerHistory}
           currentAgent={currentAgent}
           activeCallerId={activeCallerId}
+          activeCaseRef={result?.case_ref || result?.case_id || result?.id || ""}
         />
       </div>
     </div>
@@ -1218,7 +1362,11 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
                   loading={loading}
                   callerIntake={{
                     ...form,
-                    call_type: isNonClinical ? "non_clinical" : "clinical",
+                    call_type: isScreening && !result?.triage?.primary_complaint ? "preventive_screening" : isNonClinical ? "non_clinical" : "clinical",
+                    isPreventiveScreening: Boolean(result?.isPreventiveScreening),
+                    hasScreeningSummary: Boolean(result?.hasScreeningSummary || screeningRecord),
+                    screeningId: screeningRecord?.screeningId || result?.screeningId || "",
+                    screeningData: result?.screeningData || null,
                     enquiry_type: nonClinicalForm.enquiryType,
                     enquiryType: nonClinicalForm.enquiryType,
                     chief_issue: nonClinicalForm.chiefIssue,
@@ -1228,6 +1376,14 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
                     isNonClinical: isNonClinical,
                   }}
                   currentAgent={currentAgent}
+                  onStartScreening={
+                    isPreventiveScreeningEnabled()
+                      ? () => {
+                          setIsNonClinical(false);
+                          setIsScreening(true);
+                        }
+                      : undefined
+                  }
                   onDirectiveChange={setActiveDirective}
                   callerHistory={callerHistory}
                   onForwardSuccess={(statusData) => {
@@ -1252,6 +1408,9 @@ export const TriageConsole = ({ meta, onCaseCreated, currentAgent, onOpenLogin }
                     });
                   }}
                   onAppointmentBooked={(bookingData) => {
+                    if (bookingData) {
+                      setResult((prev) => (prev ? { ...prev, booked_appointment: bookingData } : prev));
+                    }
                     try {
                       chatRef.current?.resetChat();
                       sessionStorage.removeItem("ekms_main_ai_chat_session");

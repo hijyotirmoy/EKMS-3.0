@@ -76,6 +76,10 @@ import {
   areFacilitiesMatching,
 } from "@/lib/slotTiming";
 import { isFacilityAccepting, syncFacilityAvailability } from "@/lib/facilityAvailability";
+import ScreeningSummaryBlock, {
+  hasAppointmentScreening,
+  isScreeningOnlyAppointment,
+} from "@/components/appointments/ScreeningSummaryBlock";
 import { recordAppointmentBookingToSheet, extractClinicalAndStaffDetails, GOOGLE_SHEET_URL } from "@/lib/googleSheetsSync";
 import { archiveToRecentlyDeleted } from "@/lib/recentlyDeleted";
 import { logUserActivity } from "@/lib/activityLogger";
@@ -944,7 +948,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
           snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
           setDoctorAvailabilityRecords(list);
           setCachedDoctorAvailability(list);
-        });
+        }, () => {});
         unsubDispDocs = onSnapshot(collection(bDb, "dispensary_doctors"), (snap) => {
           const docs: any[] = [];
           snap.forEach((d) => docs.push({ id: d.id, ...d.data(), email: (d.data().email || d.id).toLowerCase() }));
@@ -958,7 +962,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
               return merged;
             });
           }
-        });
+        }, () => {});
       }
     } catch (_) {}
 
@@ -1197,7 +1201,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
               });
             }
           }
-        });
+        }, () => {});
 
         const q = query(collection(bDb, "dispensary_appointments"), orderBy("createdAt", "desc"));
         unsubBooking = onSnapshot(
@@ -2375,10 +2379,10 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
       let maxLocalSeq = 0;
       appointments.forEach((a) => {
         const t = String(a?.tokenNo || a?.referenceNo || a?.id || "").trim();
-        const m = t.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
+        const m = t.match(/^(\d{7})$/);
         if (m) {
           const n = parseInt(m[1], 10);
-          if (n > maxLocalSeq && n < 200000) maxLocalSeq = n;
+          if (n > maxLocalSeq && n < 9000000) maxLocalSeq = n;
         }
       });
 
@@ -2522,8 +2526,8 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
       }
 
       if (!unifiedToken || !payload) {
-        const nextNum = maxLocalSeq > 0 ? maxLocalSeq + 1 : parseInt(String(Date.now()).slice(-6), 10);
-        unifiedToken = `ESI-${String(nextNum).padStart(6, "0")}-${suffix}`;
+        const nextNum = maxLocalSeq > 0 ? maxLocalSeq + 1 : 1;
+        unifiedToken = String(nextNum).padStart(7, "0");
         appointmentDocId = unifiedToken.replace(/[^a-zA-Z0-9_-]/g, "_");
         payload = buildManualPayload({ tokenNo: unifiedToken, docId: appointmentDocId, timeSlot: targetSlot });
       }
@@ -3341,7 +3345,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
 
                       {/* Token Chip */}
                       <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-50 text-slate-700 text-xs font-mono font-medium border border-slate-200 shadow-2xs">
-                        <span>{app.tokenNo || app.referenceNo || `#APT-${app.id?.slice(0, 6)}`}</span>
+                        <span>Token No - {app.tokenNo || app.referenceNo || `#APT-${app.id?.slice(0, 6)}`}</span>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -3604,10 +3608,10 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                             ? "text-orange-700 hover:bg-orange-50 border-orange-300 bg-white"
                             : "text-blue-700 hover:bg-blue-50 border border-blue-200 bg-white"
                         }`}
-                        title={isNonClin ? "View Non-Clinical Summary" : "View Clinical Summary"}
+                        title={isNonClin ? "View Non-Clinical Summary" : "View Case Summary"}
                       >
                         <FileText className={`w-3.5 h-3.5 ${isNonClin ? "text-orange-600" : "text-blue-600"}`} />
-                        <span>{isNonClin ? "Non-Clinical Summary" : "Clinical summary"}</span>
+                        <span>{isNonClin ? "Non-Clinical Summary" : "Case summary"}</span>
                       </button>
 
                       {/* Reschedule Button - Only available before check-in and if NOT cancelled */}
@@ -4599,7 +4603,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
             }}
           >
             <div
-              className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-7 space-y-5 shadow-2xl border border-slate-200 animate-in zoom-in-95 my-8 max-h-[92vh] overflow-y-auto text-slate-800 cursor-default"
+              className="bg-white rounded-3xl max-w-5xl w-full p-5 sm:p-7 space-y-5 shadow-2xl border border-slate-200 animate-in zoom-in-95 my-8 max-h-[92vh] overflow-y-auto text-slate-800 cursor-default"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Modal Header */}
@@ -4614,7 +4618,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                   </div>
                   <div>
                     <h3 className={`text-sm sm:text-base font-bold ${isNonClinical ? "text-orange-950" : "text-slate-900"}`}>
-                      {isNonClinical ? "Non-Clinical Summary" : "Clinical Summary"}
+                      {isNonClinical ? "Non-Clinical Summary" : "Case summary"}
                     </h3>
                     <p className="text-[11px] text-slate-500 font-medium">
                       Beneficiary: <strong className="text-slate-800">{formatBeneficiaryName(slipModal.app.patientName)}</strong> {slipModal.app.ipNumber && slipModal.app.ipNumber !== "N/A" ? `• IP: ${formatBeneficiaryIp(slipModal.app.ipNumber)}` : ""}
@@ -4641,27 +4645,50 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                 </div>
               </div>
 
-              {/* 1. Clinical OR Non-Clinical Summary Section */}
-              <div className="space-y-3 pt-1 text-left">
-                <div className={`pb-1.5 border-b flex items-center justify-between ${
-                  isNonClinical ? "border-orange-500/25" : "border-blue-500/25"
-                }`}>
-                  <h4 className={`text-base font-bold tracking-tight flex items-center gap-2 ${
-                    isNonClinical ? "text-orange-800" : "text-blue-900"
+              {/* 1. Clinical OR Non-Clinical Summary Section (hidden for Screening-only bookings) */}
+              {!isScreeningOnlyAppointment(slipModal.app) && (
+                <div className="space-y-3 pt-1 text-left">
+                  <div className={`pb-1.5 border-b flex items-center justify-between ${
+                    isNonClinical ? "border-orange-500/25" : "border-blue-500/25"
                   }`}>
-                    {isNonClinical ? (
-                      <>
-                        <FileText className="h-4 w-4 text-orange-600" />
-                        <span>1. Non-Clinical Summary</span>
-                      </>
-                    ) : (
-                      <>
-                        <FileText className="h-4 w-4 text-blue-600" />
-                        <span>1. Clinical Summary</span>
-                      </>
-                    )}
-                  </h4>
-                </div>
+                    <h4 className={`text-base font-bold tracking-tight flex items-center gap-2 ${
+                      isNonClinical ? "text-orange-800" : "text-blue-900"
+                    }`}>
+                      {isNonClinical ? (
+                        <>
+                          <FileText className="h-4 w-4 text-orange-600" />
+                          <span>1. Non-Clinical Summary</span>
+                        </>
+                      ) : (
+                        <>
+                          <FileText className="h-4 w-4 text-blue-600" />
+                          <span>1. Clinical Summary</span>
+                        </>
+                      )}
+                    </h4>
+                    {!isNonClinical && (() => {
+                      const rawLvl = String(
+                        (slipModal.app as any)?.triageLevel ||
+                          (slipModal.app as any)?.urgency_level ||
+                          (slipModal.app as any)?.clinicalRecord?.triageLevel ||
+                          ""
+                      )
+                        .toUpperCase()
+                        .trim();
+                      if (!rawLvl) return null;
+                      const lvlColor =
+                        rawLvl.includes("SEVERE") || rawLvl.includes("HIGH") || rawLvl.includes("EMERG")
+                          ? "text-rose-600"
+                          : rawLvl.includes("MODERATE")
+                            ? "text-amber-600"
+                            : "text-emerald-600";
+                      return (
+                        <span className={`text-xs font-extrabold tracking-wide ${lvlColor}`}>
+                          {rawLvl}
+                        </span>
+                      );
+                    })()}
+                  </div>
 
                 {isNonClinical ? (
                   <ul className="space-y-2.5 text-xs">
@@ -4742,9 +4769,13 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                     </li>
                   </ul>
                 )}
-              </div>
+                </div>
+              )}
 
-              {/* 2. Past Calls & Visits (Unified Timeline) */}
+              {/* 2. Screening Summary Section */}
+              <ScreeningSummaryBlock appointment={slipModal.app} sectionNumber="2" />
+
+              {/* 3. Past Calls & Visits (Unified Timeline) */}
               <div className="space-y-3 pt-2 text-left">
                 <div className={`pb-1.5 border-b flex items-center justify-between ${
                   isNonClinical ? "border-orange-500/25" : "border-blue-500/25"
@@ -4753,7 +4784,7 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                     isNonClinical ? "text-orange-800" : "text-blue-900"
                   }`}>
                     <History className={`h-4 w-4 ${isNonClinical ? "text-orange-600" : "text-blue-600"}`} />
-                    <span>2. Past Calls & Visits</span>
+                    <span>{hasAppointmentScreening(slipModal.app) ? "3. Past Calls & Visits" : "2. Past Calls & Visits"}</span>
                   </h4>
                   <div className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold border shadow-2xs ${
                     isNonClinical
@@ -4775,12 +4806,13 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                   <div className="space-y-3">
                     {unifiedHistory.map((item, idx) => {
                       const isItemNonClin = Boolean(
-                        item.isNonClinical === true ||
+                        !isScreeningOnlyAppointment(item) &&
+                        (item.isNonClinical === true ||
                         item.callType === "non_clinical" ||
                         item.department === "Non-Clinical Visit" ||
                         item.appointmentType === "Non-Clinical Visit" ||
                         item.enquiryType ||
-                        (item.chiefComplaint && (item.chiefComplaint.startsWith("[") || item.chiefComplaint.toLowerCase().includes("non-clinical:")))
+                        (item.chiefComplaint && !item.chiefComplaint.toLowerCase().includes("[preventive screening]") && (item.chiefComplaint.startsWith("[") || item.chiefComplaint.toLowerCase().includes("non-clinical:"))))
                       );
                       const isDispensedItem = Boolean(
                         item.dispensedAt ||
@@ -4822,11 +4854,21 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                                 </span>
                               )}
 
-                              {/* Clinical / Non-Clinical Badge with Icons */}
-                              {isItemNonClin ? (
+                              {/* Clinical / Non-Clinical / Screening Badge with Icons */}
+                              {isScreeningOnlyAppointment(item) ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                  <HeartPulse className="w-3 h-3 text-emerald-700" />
+                                  <span>SCREENING</span>
+                                </span>
+                              ) : isItemNonClin ? (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-orange-100 text-orange-900 border border-orange-300">
                                   <FileText className="w-3 h-3 text-orange-700" />
-                                  <span>NON-CLINICAL</span>
+                                  <span>{hasAppointmentScreening(item) ? "NON-CLINICAL + SCREENING" : "NON-CLINICAL"}</span>
+                                </span>
+                              ) : hasAppointmentScreening(item) ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-100 text-teal-900 border border-teal-300">
+                                  <Stethoscope className="w-3 h-3 text-teal-700" />
+                                  <span>CLINICAL + SCREENING</span>
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-100 text-blue-900 border border-blue-300">
@@ -4892,14 +4934,21 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                             )}
                           </div>
 
-                          {/* Line 3: Enquiry Type / Issue OR Chief Complaint & Doctor */}
+                          {/* Line 3: Screening Summary OR Enquiry Type / Issue OR Chief Complaint & Doctor */}
                           <div className="pt-0.5 text-xs">
-                            {isItemNonClin ? (
-                              <div className="flex flex-wrap items-baseline gap-1.5">
-                                <span className="font-bold text-slate-800">• Enquiry Type / Issue:</span>
-                                <span className="font-semibold text-slate-900">
-                                  {item.purpose || item.chiefComplaint || (item.enquiryType ? `[${item.enquiryType}] ${item.chiefIssue || ""}`.trim() : "Non-Clinical Enquiry")}
-                                </span>
+                            {isScreeningOnlyAppointment(item) ? (
+                              <ScreeningSummaryBlock appointment={item} compact={true} />
+                            ) : isItemNonClin ? (
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-baseline gap-1.5">
+                                  <span className="font-bold text-slate-800">• Enquiry Type / Issue:</span>
+                                  <span className="font-semibold text-slate-900">
+                                    {item.purpose || item.chiefComplaint || (item.enquiryType ? `[${item.enquiryType}] ${item.chiefIssue || ""}`.trim() : "Non-Clinical Enquiry")}
+                                  </span>
+                                </div>
+                                {hasAppointmentScreening(item) && (
+                                  <ScreeningSummaryBlock appointment={item} compact={true} compactLabel="• Preventive Screening:" />
+                                )}
                               </div>
                             ) : (
                               <div className="space-y-1">
@@ -4914,6 +4963,9 @@ function AppointmentsContent({ currentAgent, onOpenLogin }: { currentAgent: any;
                                     </span>
                                   )}
                                 </div>
+                                {hasAppointmentScreening(item) && (
+                                  <ScreeningSummaryBlock appointment={item} compact={true} compactLabel="• Preventive Screening:" />
+                                )}
                                 {item.diagnosis && item.diagnosis !== (item.chiefComplaint || item.purpose) && (
                                   <div className="flex flex-wrap items-baseline gap-1.5">
                                     <span className="font-bold text-slate-800">• Clinical Diagnosis:</span>

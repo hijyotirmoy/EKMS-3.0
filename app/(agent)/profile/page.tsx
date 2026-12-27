@@ -3,9 +3,11 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
-import { collection, query, where, getDocs, doc, getDoc, onSnapshot, limit } from "firebase/firestore";
+import { collection, query, where, getDocs, doc, getDoc, updateDoc, onSnapshot, limit } from "firebase/firestore";
 import { sendPasswordResetEmail } from "firebase/auth";
-import { auth, db, logsDb } from "@/lib/firebase";
+import { auth, db, logsDb, getBookingDb, getOldBookingDb, getCasesSettingsDb } from "@/lib/firebase";
+import { getScreeningDb } from "@/lib/preventiveScreening";
+import { invalidateStaffDirectory } from "@/lib/useStaffDirectory";
 import { usePopup } from "@/context/PopupContext";
 import { getBase64Image, timeAgo } from "@/lib/utils";
 import { logUserActivity } from "@/lib/activityLogger";
@@ -254,16 +256,74 @@ export default function ProfilePage() {
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    const cleanName = newName.trim();
+    if (!cleanName) return;
     setNameSaving(true);
     try {
-      await updateProfileData({ displayName: newName.trim(), name: newName.trim() });
+      await updateProfileData({ displayName: cleanName, name: cleanName });
+      invalidateStaffDirectory();
       logUserActivity(user?.email, {
-        desc: `Changed profile name to: "${newName.trim()}"`,
+        desc: `Changed profile name to: "${cleanName}"`,
         type: "profile",
       });
       setNameModalOpen(false);
-      toast.success("Name updated successfully!");
+      toast.success("Name updated successfully! Syncing across all records...");
+
+      // Background sync updated name across all Firestore databases (cases, appointments, screenings)
+      const emailLower = (user?.email || "").toLowerCase().trim();
+      if (emailLower) {
+        void (async () => {
+          try {
+            const caseDbs = Array.from(new Set([getCasesSettingsDb(), db].filter(Boolean)));
+            await Promise.allSettled(
+              caseDbs.map(async (targetDb) => {
+                const [s1, s2] = await Promise.all([
+                  getDocs(query(collection(targetDb, "cases"), where("agent_email", "==", emailLower))),
+                  getDocs(query(collection(targetDb, "cases"), where("intake.agent_email", "==", emailLower))),
+                ]);
+                const seen = new Set<string>();
+                const ops: Promise<any>[] = [];
+                [...s1.docs, ...s2.docs].forEach((d) => {
+                  if (seen.has(d.id)) return;
+                  seen.add(d.id);
+                  ops.push(updateDoc(d.ref, { agent_name: cleanName }).catch(() => {}));
+                });
+                await Promise.allSettled(ops);
+              })
+            );
+
+            const apptDbs = Array.from(new Set([getBookingDb(), getOldBookingDb(), db].filter(Boolean)));
+            await Promise.allSettled(
+              apptDbs.map(async (targetDb) => {
+                const [a1, a2] = await Promise.all([
+                  getDocs(query(collection(targetDb, "dispensary_appointments"), where("bookedByEmail", "==", emailLower))),
+                  getDocs(query(collection(targetDb, "dispensary_appointments"), where("agentEmail", "==", emailLower))),
+                ]);
+                const seen = new Set<string>();
+                const ops: Promise<any>[] = [];
+                [...a1.docs, ...a2.docs].forEach((d) => {
+                  if (seen.has(d.id)) return;
+                  seen.add(d.id);
+                  ops.push(updateDoc(d.ref, { bookedByName: cleanName, agentName: cleanName }).catch(() => {}));
+                });
+                await Promise.allSettled(ops);
+              })
+            );
+
+            const sDb = getScreeningDb();
+            if (sDb) {
+              const scSnap = await getDocs(
+                query(collection(sDb, "preventive_screenings"), where("screenedByEmail", "==", emailLower))
+              );
+              await Promise.allSettled(
+                scSnap.docs.map((d) => updateDoc(d.ref, { screenedByName: cleanName }).catch(() => {}))
+              );
+            }
+          } catch (syncErr) {
+            console.warn("Profile name background sync notice:", syncErr);
+          }
+        })();
+      }
     } catch (err) {
       toast.error("Failed to update name.");
     } finally {

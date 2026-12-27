@@ -177,7 +177,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const rawBody = await request.text();
+    const body = rawBody ? JSON.parse(rawBody) : {};
 
     const cleanDigits = (str: any) => String(str || "").replace(/\D/g, "");
     const cleanText = (str: any) => String(str || "").trim();

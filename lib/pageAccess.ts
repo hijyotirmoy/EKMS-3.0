@@ -80,6 +80,13 @@ export const ALL_AGENT_PAGES: AppPageDef[] = [
     iconName: "HeartPulse",
   },
   {
+    path: "/preventive-screening",
+    label: "Preventive Screening",
+    category: "Agent",
+    description: "Verbal preventive health screening (TB, Anaemia, NCD) & answer sheet",
+    iconName: "HeartPulse",
+  },
+  {
     path: "/reports",
     label: "Issue & Bug Reports",
     category: "Agent",
@@ -105,7 +112,7 @@ export const ALL_DISPENSARY_PAGES: AppPageDef[] = [
   },
   {
     path: "/dispensary/reception",
-    label: "Reception Desk",
+    label: "Registration Desk",
     category: "Agent",
     description: "Patient arrival check-in and vitals recording",
     iconName: "UserCheck",
@@ -161,6 +168,13 @@ export const ALL_ADMIN_PAGES: AppPageDef[] = [
     category: "Admin",
     description: "Triage case logs, clinical history, and patient interactions",
     iconName: "History",
+  },
+  {
+    path: "/admin/preventive-screening",
+    label: "Manage Preventive Screening",
+    category: "Admin",
+    description: "Master Admin dashboard for preventive screening answer sheets and referrals",
+    iconName: "HeartPulse",
   },
   {
     path: "/admin/sms-status",

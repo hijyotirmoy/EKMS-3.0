@@ -114,6 +114,12 @@ export interface AppointmentRecord {
   chiefIssue?: string;
   callType?: string;
   isNonClinical?: boolean;
+  isPreventiveScreening?: boolean;
+  hasScreeningSummary?: boolean;
+  screeningId?: string;
+  screeningSummaryShort?: string;
+  screeningData?: any;
+  remarks?: string;
   hpiDuration?: string;
   associatedSymptoms?: string;
   comorbidity?: string;
@@ -332,6 +338,12 @@ export default function AppointmentPage() {
             chiefIssue: data.chiefIssue,
             callType: data.callType,
             isNonClinical: data.isNonClinical,
+            isPreventiveScreening: Boolean(data.isPreventiveScreening),
+            hasScreeningSummary: Boolean(data.hasScreeningSummary),
+            screeningId: data.screeningId || "",
+            screeningSummaryShort: data.screeningSummaryShort || "",
+            screeningData: data.screeningData || null,
+            remarks: data.remarks || "",
             hpiDuration: data.hpiDuration || data.clinicalRecord?.hpiDuration || "",
             associatedSymptoms: data.associatedSymptoms || data.clinicalRecord?.associatedSymptoms || "",
             comorbidity: data.comorbidity || data.clinicalRecord?.comorbidity || "",
@@ -918,7 +930,7 @@ export default function AppointmentPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     {/* Clean Plain Text Token (No grey button box, no copy icon, no copy function) */}
                     <span className="font-mono font-extrabold text-xs text-slate-800 select-all">
-                      {app.tokenNo}
+                      Token No - {app.tokenNo}
                     </span>
 
                     {/* Beautiful Dispensary Name Badge */}
@@ -949,10 +961,10 @@ export default function AppointmentPage() {
                           ? "text-orange-700 hover:bg-orange-50 border-orange-300 bg-white"
                           : "text-blue-700 hover:bg-blue-50 border border-blue-200 bg-blue-50/40"
                       }`}
-                      title={isNonClinicalAppointment(app) ? "View Non-Clinical Summary" : "View Clinical Summary"}
+                      title={isNonClinicalAppointment(app) ? "View Non-Clinical Summary" : "View Case Summary"}
                     >
                       <FileText className={`w-3.5 h-3.5 ${isNonClinicalAppointment(app) ? "text-orange-600" : "text-blue-600"}`} />
-                      <span>{isNonClinicalAppointment(app) ? "Non-Clinical Summary" : "Clinical summary"}</span>
+                      <span>{isNonClinicalAppointment(app) ? "Non-Clinical Summary" : "Case summary"}</span>
                     </button>
 
                     {stage === "completed" ? (

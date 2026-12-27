@@ -1,48 +1,71 @@
 import { NextResponse } from "next/server";
 import { getFirestoreContext } from "@/lib/db";
+import { getFirestoreDb, getCasesSettingsDb } from "@/lib/firebase";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 // In-memory fallback availability map
 let serverAvailabilityMap = {};
+let serverUpdatedAt = 0;
 let isLoadedFromDb = false;
+
+async function getAllCandidateDbs() {
+  const list = [];
+  const primaryDb = getFirestoreDb();
+  const casesDb = getCasesSettingsDb();
+  if (primaryDb) list.push({ db: primaryDb, type: "web" });
+  if (casesDb && casesDb !== primaryDb) list.push({ db: casesDb, type: "web" });
+  if (list.length === 0) {
+    const ctx = await getFirestoreContext();
+    if (ctx) list.push(ctx);
+  }
+  return list;
+}
 
 async function loadFromDbIfNeeded(force = false) {
   if (!force && isLoadedFromDb && Object.keys(serverAvailabilityMap).length > 0) return;
   try {
-    const ctx = await getFirestoreContext();
-    if (ctx) {
-      if (ctx.type === "admin") {
-        const snap = await ctx.db.collection("system_meta").doc("facility_availability").get();
-        if (snap.exists) {
-          const loaded = snap.data()?.availability;
-          if (loaded && typeof loaded === "object") {
-            serverAvailabilityMap = loaded;
-            isLoadedFromDb = true;
-            return;
+    const dbs = await getAllCandidateDbs();
+    const { doc, getDoc } = await import("firebase/firestore");
+    let bestMap = null;
+    let bestTs = serverUpdatedAt;
+
+    for (const ctx of dbs) {
+      try {
+        if (ctx.type === "admin") {
+          const snap = await ctx.db.collection("system_meta").doc("facility_availability").get();
+          if (snap.exists) {
+            const data = snap.data() || {};
+            const loaded = data.availability;
+            const dbTs = Number(data.updatedAt || 0);
+            if (loaded && typeof loaded === "object" && Object.keys(loaded).length > 0 && (!bestMap || dbTs >= bestTs)) {
+              bestMap = loaded;
+              bestTs = dbTs;
+            }
+          }
+        } else {
+          const snap = await getDoc(doc(ctx.db, "system_meta", "facility_availability"));
+          if (snap.exists()) {
+            const data = snap.data() || {};
+            const loaded = data.availability;
+            const dbTs = Number(data.updatedAt || 0);
+            if (loaded && typeof loaded === "object" && Object.keys(loaded).length > 0 && (!bestMap || dbTs >= bestTs)) {
+              bestMap = loaded;
+              bestTs = dbTs;
+            }
           }
         }
-        isLoadedFromDb = true;
-        return;
-      } else {
-        const { doc, getDoc } = await import("firebase/firestore");
-        const snap = await getDoc(doc(ctx.db, "system_meta", "facility_availability"));
-        if (snap.exists()) {
-          const loaded = snap.data()?.availability;
-          if (loaded && typeof loaded === "object") {
-            serverAvailabilityMap = loaded;
-            isLoadedFromDb = true;
-            return;
-          }
-        }
-        isLoadedFromDb = true;
-        return;
-      }
+      } catch (_) {}
+    }
+
+    if (bestMap) {
+      serverAvailabilityMap = bestMap;
+      serverUpdatedAt = bestTs;
+      isLoadedFromDb = true;
     }
   } catch (e) {
     console.warn("Could not load facility availability from Firestore:", e.message);
-    // Keep isLoadedFromDb = false so next request retries instead of caching empty {}
   }
 }
 
@@ -52,7 +75,7 @@ export async function GET() {
     {
       success: true,
       availability: serverAvailabilityMap,
-      updatedAt: Date.now(),
+      updatedAt: serverUpdatedAt,
     },
     {
       headers: {
@@ -68,12 +91,14 @@ export async function POST(request) {
     const body = await request.json();
     const map = body?.availability || body || {};
     const shouldReplace = Boolean(body?.replace);
+    const reqTs = Number(body?.updatedAt || Date.now());
 
     // Guard against accidental empty overwrites unless explicitly requested
     if (Object.keys(map).length === 0 && Object.keys(serverAvailabilityMap).length > 0 && !body?.allowEmpty) {
       return NextResponse.json({
         success: true,
         availability: serverAvailabilityMap,
+        updatedAt: serverUpdatedAt,
         preserved: true,
       });
     }
@@ -83,26 +108,29 @@ export async function POST(request) {
     } else {
       serverAvailabilityMap = { ...serverAvailabilityMap, ...map };
     }
+    serverUpdatedAt = Math.max(serverUpdatedAt, reqTs);
     isLoadedFromDb = true;
 
-    // Persist to Firestore
+    // Persist to all available Firestore projects (primary ekms-app + casesSettingsDb)
     try {
-      const ctx = await getFirestoreContext();
-      if (ctx) {
-        if (ctx.type === "admin") {
-          await ctx.db.collection("system_meta").doc("facility_availability").set(
-            { availability: serverAvailabilityMap, updatedAt: Date.now() },
-            { merge: !shouldReplace }
-          );
-        } else {
-          const { doc, setDoc } = await import("firebase/firestore");
-          await setDoc(
-            doc(ctx.db, "system_meta", "facility_availability"),
-            { availability: serverAvailabilityMap, updatedAt: Date.now() },
-            { merge: !shouldReplace }
-          );
-        }
-      }
+      const dbs = await getAllCandidateDbs();
+      const { doc, setDoc } = await import("firebase/firestore");
+      await Promise.allSettled(
+        dbs.map(async (ctx) => {
+          if (ctx.type === "admin") {
+            await ctx.db.collection("system_meta").doc("facility_availability").set(
+              { availability: serverAvailabilityMap, updatedAt: serverUpdatedAt },
+              { merge: !shouldReplace }
+            );
+          } else {
+            await setDoc(
+              doc(ctx.db, "system_meta", "facility_availability"),
+              { availability: serverAvailabilityMap, updatedAt: serverUpdatedAt },
+              { merge: !shouldReplace }
+            );
+          }
+        })
+      );
     } catch (e) {
       console.warn("Failed to persist facility availability to Firestore:", e.message);
     }
@@ -110,6 +138,7 @@ export async function POST(request) {
     return NextResponse.json({
       success: true,
       availability: serverAvailabilityMap,
+      updatedAt: serverUpdatedAt,
       message: "Facility availability updated globally across all users",
     });
   } catch (err) {

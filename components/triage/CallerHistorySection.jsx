@@ -11,6 +11,10 @@ import {
   PhoneCall,
 } from "lucide-react";
 import { UrgencyBadge } from "./UrgencyBadge";
+import {
+  hasAppointmentScreening,
+  isScreeningOnlyAppointment,
+} from "@/components/appointments/ScreeningSummaryBlock";
 
 import { getCallerIdForPhone } from "@/lib/callerId";
 export { getCallerIdForPhone };
@@ -99,17 +103,6 @@ export const CallerHistorySection = ({
           <div className="space-y-3.5">
             <div className="space-y-3">
               {paginated.map((item, idx) => {
-                const isItemNonClin = Boolean(
-                  item.isNonClinical ||
-                  item.call_type === "non_clinical" ||
-                  item.callType === "non_clinical" ||
-                  item.enquiry_type ||
-                  item.enquiryType ||
-                  String(item.reason || item.chief_complaint || "").startsWith("[Enquiry:") ||
-                  String(item.reason || item.chief_complaint || "").startsWith("[") ||
-                  String(item.summary || "").toLowerCase().includes("non-clinical")
-                );
-
                 const isExplicitCallOnly =
                   item.status === "call_only" ||
                   item.booking_status === "call_only" ||
@@ -122,6 +115,27 @@ export const CallerHistorySection = ({
                     if (localStored) bookedAppt = JSON.parse(localStored);
                   } catch (_) {}
                 }
+
+                const isItemScreening =
+                  isScreeningOnlyAppointment(item) ||
+                  isScreeningOnlyAppointment(item.booked_appointment) ||
+                  isScreeningOnlyAppointment(bookedAppt);
+                const itemHasScreening = Boolean(
+                  hasAppointmentScreening(item) ||
+                    hasAppointmentScreening(item.booked_appointment) ||
+                    hasAppointmentScreening(bookedAppt)
+                );
+                const isItemNonClin = Boolean(
+                  !isItemScreening &&
+                  (item.isNonClinical ||
+                  item.call_type === "non_clinical" ||
+                  item.callType === "non_clinical" ||
+                  item.enquiry_type ||
+                  item.enquiryType ||
+                  String(item.reason || item.chief_complaint || "").startsWith("[Enquiry:") ||
+                  (String(item.reason || item.chief_complaint || "").startsWith("[") && !String(item.reason || item.chief_complaint || "").toLowerCase().includes("[preventive screening]")) ||
+                  String(item.summary || "").toLowerCase().includes("non-clinical"))
+                );
 
                 const rawNav = String(item.navigation || item.recommended_action || item.category || "").trim();
                 const hasExplicitBookingText = !isExplicitCallOnly && rawNav.toLowerCase().includes("appointment booked at");
@@ -200,11 +214,19 @@ export const CallerHistorySection = ({
                         </span>
                       </div>
 
-                      {/* In place of Mild / Moderate, write CLINICAL and NON-CLINICAL, and if not booked, write CALL ONLY near it */}
+                      {/* In place of Mild / Moderate, write CLINICAL, NON-CLINICAL, SCREENING, or CLINICAL + SCREENING */}
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {isItemNonClin ? (
+                        {isItemScreening ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-100 text-emerald-800 border border-emerald-300">
+                            SCREENING
+                          </span>
+                        ) : isItemNonClin ? (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-orange-100 text-orange-800 border border-orange-300">
-                            NON-CLINICAL
+                            {itemHasScreening ? "NON-CLINICAL + SCREENING" : "NON-CLINICAL"}
+                          </span>
+                        ) : itemHasScreening ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-teal-100 text-teal-800 border border-teal-300">
+                            CLINICAL + SCREENING
                           </span>
                         ) : (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-blue-100 text-blue-800 border border-blue-300">

@@ -34,7 +34,7 @@ export default function ContactPage() {
       category: "Dispensary OPD",
       icon: Building2,
       q: "How does the on-premise dispensary OPD workflow (Reception, Doctor, Pharmacy) work?",
-      a: "Arriving patients check in at the Reception Desk via their Token Number or Insured Person (IP) number. Once checked in, patients appear in the Doctor Desk consultation queue. After consultation and clinical diagnosis, electronic prescriptions move automatically to the Pharmacy Desk for drug dispensation.",
+      a: "Arriving patients check in at the Registration Desk via their Token Number or Insured Person (IP) number. Once checked in, patients appear in the Doctor Desk consultation queue. After consultation and clinical diagnosis, electronic prescriptions move automatically to the Pharmacy Desk for drug dispensation.",
     },
     {
       category: "Doctor Availability",

@@ -208,10 +208,10 @@ async function runAtomicTransactionOnSingleDb(params: {
         recentSnap.forEach((d: any) => {
           const dat = d.data ? d.data() : {};
           const tok = String(dat.tokenNo || dat.referenceNo || d.id || "").trim();
-          const m = tok.match(/^ESI-(\d{4,6})-(DISP|HOSP)$/i);
+          const m = tok.match(/^(\d{7})$/);
           if (m) {
             const num = parseInt(m[1], 10);
-            if (num > dynamicFloor && num < 200000) dynamicFloor = num;
+            if (num > dynamicFloor && num < 9000000) dynamicFloor = num;
           }
         });
       }
@@ -239,12 +239,12 @@ async function runAtomicTransactionOnSingleDb(params: {
       const txResult = await runTransaction(
         targetDb,
         async (transaction) => {
-          const counterRef = doc(targetDb, "counters", "bookingSequence");
+          const counterRef = doc(targetDb, "counters", "bookingSequenceV2");
 
           // Pre-prepare speculative token & top 1 slot lock ref for ONE minimal parallel round-trip
           // (2-3 doc reads instead of 5, saving ~40% of Firestore daily quota)
           const specSeq = dynamicFloor > 0 ? dynamicFloor + 1 : 0;
-          const specToken = specSeq > 0 ? `${prefix}-${String(specSeq).padStart(6, "0")}-${suffix}` : "";
+          const specToken = specSeq > 0 ? String(specSeq).padStart(7, "0") : "";
           const specDocId = specToken ? specToken.replace(/[^a-zA-Z0-9_-]/g, "_") : "";
 
           const useLocks = Boolean(!skipSlotLock && facilityName && requestedDate && slotCandidates.length > 0);
@@ -304,7 +304,7 @@ async function runAtomicTransactionOnSingleDb(params: {
           }
 
           let candidateSeq = Math.max(counterLast, dynamicFloor) + 1;
-          let candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+          let candidateToken = String(candidateSeq).padStart(7, "0");
           let candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
 
           // Use speculative snap if it matches, otherwise run fast existence checks
@@ -313,7 +313,7 @@ async function runAtomicTransactionOnSingleDb(params: {
             if (specApptSnap.exists()) {
               tokenChecks = 1;
               candidateSeq++;
-              candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+              candidateToken = String(candidateSeq).padStart(7, "0");
               candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
             } else {
               tokenChecks = -1; // Verified free in Batch 1!
@@ -330,7 +330,7 @@ async function runAtomicTransactionOnSingleDb(params: {
             }
             tokenChecks++;
             candidateSeq++;
-            candidateToken = `${prefix}-${String(candidateSeq).padStart(6, "0")}-${suffix}`;
+            candidateToken = String(candidateSeq).padStart(7, "0");
             candidateDocId = candidateToken.replace(/[^a-zA-Z0-9_-]/g, "_");
           }
 

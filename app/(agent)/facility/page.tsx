@@ -459,13 +459,9 @@ export default function FacilityPage() {
                     >
                       {fac.type || "General"}
                     </span>
-                    {isFacilityAccepting(fac, availabilityMap) ? (
+                    {isFacilityAccepting(fac, availabilityMap) && (
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold border border-emerald-200 bg-emerald-50 text-emerald-700 uppercase tracking-wider">
                         Accepting
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold border border-rose-200 bg-rose-50 text-rose-700 uppercase tracking-wider">
-                        Suspended / Offline
                       </span>
                     )}
                   </div>

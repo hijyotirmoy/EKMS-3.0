@@ -16,8 +16,10 @@ import {
 } from "@/lib/activityLogger";
 import {
   FACILITY_AVAILABILITY_KEY,
+  FACILITY_AVAILABILITY_TS_KEY,
   getFacilityAvailabilityMap,
   updateFacilityAvailabilityKeys,
+  saveAllFacilityAvailability,
   isFacilityAccepting,
   normalizeFacilityKey,
 } from "@/lib/facilityAvailability";
@@ -100,8 +102,8 @@ export default function AdminSettingsPage() {
   const { userProfile, isMasterAdmin } = useAuth();
   const { toast, showConfirm } = usePopup();
   const [activeTab, setActiveTab] = useState<
-    "facility" | "privacy" | "access" | "logs" | "deleted" | "session" | "maintenance" | "remote_refresh"
-  >("facility");
+    "privacy" | "access" | "logs" | "deleted" | "session" | "maintenance" | "remote_refresh"
+  >("privacy");
 
   const [refreshReason, setRefreshReason] = useState("");
   const [pushingRefresh, setPushingRefresh] = useState(false);
@@ -172,9 +174,20 @@ export default function AdminSettingsPage() {
       .then((res) => res.json())
       .then((data) => {
         if (data?.availability && typeof data.availability === "object" && Object.keys(data.availability).length > 0) {
+          const incomingTs = Number(data?.updatedAt || 0);
+          let localTs = 0;
+          try {
+            localTs = Number(localStorage.getItem(FACILITY_AVAILABILITY_TS_KEY) || 0) || 0;
+          } catch (_) {}
+          if (localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
+            return;
+          }
           setAvailabilityMap(data.availability);
           try {
             localStorage.setItem("ekms_facility_availability_v2", JSON.stringify(data.availability));
+            if (incomingTs > 0) {
+              localStorage.setItem(FACILITY_AVAILABILITY_TS_KEY, String(incomingTs));
+            }
           } catch (_) {}
         }
       })
@@ -731,15 +744,13 @@ export default function AdminSettingsPage() {
     }
     setSavingFacilities(true);
     try {
-      try {
-        localStorage.setItem(FACILITY_AVAILABILITY_KEY, JSON.stringify(availabilityMap));
-      } catch (_) {}
-      window.dispatchEvent(new CustomEvent("facility_availability_change", { detail: availabilityMap }));
+      const now = Date.now();
+      saveAllFacilityAvailability(availabilityMap);
 
       const res = await fetch("/api/facilities/availability", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ replace: false, availability: availabilityMap }),
+        body: JSON.stringify({ replace: true, availability: availabilityMap, updatedAt: now }),
       });
       if (res.ok) {
         toast.success("Facility operational status saved successfully!");
@@ -1468,29 +1479,6 @@ export default function AdminSettingsPage() {
         {/* Settings Navigation Sidebar (Narrower width for larger right panel) */}
         <div className="lg:col-span-3 bg-white border border-slate-200 rounded-3xl p-3 sm:p-4 shadow-xs space-y-1 select-none">
           <button
-            onClick={() => setActiveTab("facility")}
-            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl text-xs font-bold transition-all text-left cursor-pointer ${
-              activeTab === "facility"
-                ? "bg-blue-600 text-white shadow-xs"
-                : "text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Building2 className="w-4 h-4 shrink-0" />
-              <span>Facility Availability</span>
-            </div>
-            {facilityCounts.offline > 0 && (
-              <span
-                className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                  activeTab === "facility" ? "bg-white/20 text-white" : "bg-rose-100 text-rose-700"
-                }`}
-              >
-                {facilityCounts.offline} off
-              </span>
-            )}
-          </button>
-
-          <button
             onClick={() => setActiveTab("privacy")}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-bold transition-all text-left cursor-pointer ${
               activeTab === "privacy"
@@ -1588,187 +1576,6 @@ export default function AdminSettingsPage() {
 
         {/* Settings Panel Content Area (Larger & Expansive width) */}
         <div className="lg:col-span-9 bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-xs min-w-0">
-          {/* ----------------------------------------------------
-              TAB: FACILITY AVAILABILITY & FORWARDING CONTROL
-              ---------------------------------------------------- */}
-          {activeTab === "facility" && (
-            <div className="space-y-6">
-              {/* Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-blue-600" />
-                    <span>Facility Booking & Forwarding Availability</span>
-                  </h2>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleSaveFacilityAvailability}
-                    disabled={savingFacilities}
-                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                  >
-                    {savingFacilities ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Save className="w-3.5 h-3.5" />
-                    )}
-                    <span>Save Facility Status</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Quick Status Stats */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between">
-                  <div>
-                    <span className="text-[11px] text-slate-500 font-semibold block">Total Registered</span>
-                    <span className="text-lg font-black text-slate-900">{facilityCounts.total} Facilities</span>
-                  </div>
-                  <Building2 className="w-5 h-5 text-slate-400" />
-                </div>
-
-                <div className="p-3.5 rounded-2xl bg-emerald-50/60 border border-emerald-100 flex items-center justify-between">
-                  <div>
-                    <span className="text-[11px] text-emerald-700 font-semibold block">Accepting Now</span>
-                    <span className="text-lg font-black text-emerald-700">{facilityCounts.accepting} Active</span>
-                  </div>
-                  <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-                </div>
-
-                <div className="p-3.5 rounded-2xl bg-rose-50/60 border border-rose-100 flex items-center justify-between">
-                  <div>
-                    <span className="text-[11px] text-rose-700 font-semibold block">Suspended / Offline</span>
-                    <span className="text-lg font-black text-rose-700">{facilityCounts.offline} Disabled</span>
-                  </div>
-                  <Ban className="w-5 h-5 text-rose-500" />
-                </div>
-              </div>
-
-              {/* Filter and Search Bar */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-                <div className="relative flex-1 w-full">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={facilitySearch}
-                    onChange={(e) => setFacilitySearch(e.target.value)}
-                    placeholder="Search facility by name, district, or PIN code..."
-                    className="w-full pl-9 pr-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
-                  />
-                  {facilitySearch && (
-                    <button
-                      onClick={() => setFacilitySearch("")}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <select
-                    value={facilityTypeFilter}
-                    onChange={(e) => setFacilityTypeFilter(e.target.value)}
-                    className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
-                  >
-                    <option value="all">All Types</option>
-                    <option value="dispensary">ESIS Dispensaries</option>
-                    <option value="esic_hospital">ESIC Hospitals</option>
-                    <option value="tie_up">Tie-Up Hospitals</option>
-                    <option value="govt">Govt District Hospitals</option>
-                  </select>
-
-                  <select
-                    value={facilityStatusFilter}
-                    onChange={(e) => setFacilityStatusFilter(e.target.value)}
-                    className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
-                  >
-                    <option value="all">All Status</option>
-                    <option value="accepting">Accepting Only</option>
-                    <option value="offline">Offline Only</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Bulk Action Buttons */}
-              <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
-                <span>Showing {filteredFacilities.length} facilities</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleBulkSetAvailability(true)}
-                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer"
-                  >
-                    Enable All
-                  </button>
-                  <span>·</span>
-                  <button
-                    type="button"
-                    onClick={() => handleBulkSetAvailability(false)}
-                    className="text-[11px] font-semibold text-rose-600 hover:text-rose-800 hover:underline cursor-pointer"
-                  >
-                    Disable All
-                  </button>
-                </div>
-              </div>
-
-              {/* Facility Cards List */}
-              <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto pr-1">
-                {filteredFacilities.map((facility) => {
-                  const isAccepting = isFacilityAccepting(facility, availabilityMap);
-
-                  return (
-                    <div
-                      key={facility.id || facility.name}
-                      className="py-3.5 flex items-center justify-between gap-4 transition hover:bg-slate-50/50 rounded-xl px-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-xs text-slate-900 truncate">
-                            {facility.name}
-                          </span>
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                            {facility.facility_type || facility.type || "Dispensary"}
-                          </span>
-                          {isAccepting ? (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                              ACCEPTING
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
-                              OFFLINE / SUSPENDED
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3 shrink-0">
-                        <span className={`text-[11px] font-semibold ${isAccepting ? "text-emerald-600" : "text-rose-600"}`}>
-                          {isAccepting ? "Accepting" : "Not Accepting"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleFacility(facility)}
-                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                            isAccepting ? "bg-blue-600" : "bg-slate-200"
-                          }`}
-                        >
-                          <span
-                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                              isAccepting ? "translate-x-4" : "translate-x-0"
-                            }`}
-                          />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {/* ----------------------------------------------------
               TAB 0: MASK IP INFO (PRIVACY)
               ---------------------------------------------------- */}

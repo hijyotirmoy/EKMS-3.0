@@ -104,8 +104,20 @@ export async function GET(request: Request) {
         caller_id: histCid,
         created_at: m.createdAt ? new Date(m.createdAt).toISOString() : m.date || "",
         caller_name: m.ipName || cleanName,
-        call_type: m.isNonClinical ? "non_clinical" : "clinical",
+        call_type: m.isPreventiveScreening
+          ? "preventive_screening"
+          : m.isNonClinical
+          ? "non_clinical"
+          : m.callType || "clinical",
         isNonClinical: Boolean(m.isNonClinical),
+        isPreventiveScreening: Boolean(m.isPreventiveScreening),
+        hasScreeningSummary: Boolean(m.hasScreeningSummary || m.screeningData || m.screeningId),
+        screeningId: m.screeningId || "",
+        screeningSummaryShort: m.screeningSummaryShort || "",
+        screeningData: m.screeningData || null,
+        enquiry_type: m.enquiryType || "",
+        department: m.department || "",
+        appointmentType: m.appointmentType || "",
         chief_complaint: m.chiefComplaint || m.purpose || "Dispensary Consultation",
         summary: m.clinicalSummary || m.doctorNotes || m.purpose || "",
         urgency_level: "Routine",

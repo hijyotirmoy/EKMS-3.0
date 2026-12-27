@@ -15,7 +15,7 @@ import {
 import { db, bookingDb, getBookingDb, getOldBookingDb } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
-import { AppointmentRecord, isDispensaryMatch, isNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
+import { AppointmentRecord, isDispensaryMatch, isNonClinicalAppointment, isPreventiveScreeningAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
 import { logUserActivity } from "@/lib/activityLogger";
 import { syncAppointmentUpdateToSheet } from "@/lib/googleSheetsSync";
 import {
@@ -151,8 +151,8 @@ export default function PharmacyDeskPage() {
   // Filter by Test Mode, dispensary and date
   const scopedList = useMemo(() => {
     return appointments.filter((apt) => {
-      // Non-clinical bookings are handled solely at Reception and never routed to Pharmacy
-      if (isNonClinicalAppointment(apt)) return false;
+      // Non-clinical (closed at Registration) and Preventive Screening (closed at Doctor) never route to Pharmacy
+      if (isNonClinicalAppointment(apt) || isPreventiveScreeningAppointment(apt)) return false;
 
       if (isTestAccount && !isTestDispensaryName(apt.dispensaryName || (apt as any).facilityName)) {
         return false;
@@ -172,11 +172,12 @@ export default function PharmacyDeskPage() {
 
   const filteredList = useMemo(() => {
     return scopedList.filter((apt) => {
-      // Tab filter
-      if (activeTab === "pending_dispensation" && apt.status !== "pharmacy_queue") {
+      const stage = getEffectiveAppointmentStage(apt);
+      // Tab filter: only show awaiting pharmacy dispensation or pharmacy-closed cases
+      if (activeTab === "pending_dispensation" && stage !== "with_pharmacist") {
         return false;
       }
-      if (activeTab === "completed" && apt.status !== "completed") {
+      if (activeTab === "completed" && stage !== "completed") {
         return false;
       }
 
@@ -214,8 +215,9 @@ export default function PharmacyDeskPage() {
       const aptDate = apt.date || apt.appointmentDate || "";
       const isDate = !selectedDate || aptDate === selectedDate;
       if (!isDate) return;
-      if (apt.status === "pharmacy_queue") pending++;
-      if (apt.status === "completed") completed++;
+      const stage = getEffectiveAppointmentStage(apt);
+      if (stage === "with_pharmacist") pending++;
+      if (stage === "completed") completed++;
     });
     return { pending, completed };
   }, [scopedList, selectedDate]);
@@ -579,10 +581,10 @@ export default function PharmacyDeskPage() {
                         setSummaryModalOpen(true);
                       }}
                       className="px-2.5 py-1 text-blue-700 hover:bg-blue-50 border border-blue-200 bg-blue-50/40 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer active:scale-95"
-                      title={isNonClinicalAppointment(apt) ? "View Non-Clinical Summary" : "View Clinical Summary"}
+                      title={isNonClinicalAppointment(apt) ? "View Non-Clinical Summary" : "View Case Summary"}
                     >
                       <FileText className="w-3.5 h-3.5 text-blue-600" />
-                      <span>{isNonClinicalAppointment(apt) ? "Non-Clinical summary" : "Clinical summary"}</span>
+                      <span>{isNonClinicalAppointment(apt) ? "Non-Clinical summary" : "Case summary"}</span>
                     </button>
 
                     {isCompleted ? (
@@ -747,7 +749,7 @@ export default function PharmacyDeskPage() {
                   title={isNonClinicalAppointment(activePatient) ? "View Triage Non-Clinical Summary" : "View Triage Clinical Summary"}
                 >
                   <FileText className="w-3.5 h-3.5 text-blue-600" />
-                  <span>{isNonClinicalAppointment(activePatient) ? "Non-Clinical summary" : "Clinical summary"}</span>
+                  <span>{isNonClinicalAppointment(activePatient) ? "Non-Clinical summary" : "Case summary"}</span>
                 </button>
                 <button
                   onClick={() => setDispenseModalOpen(false)}

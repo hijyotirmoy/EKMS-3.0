@@ -20,6 +20,7 @@ import {
   isDispensaryMatch,
   PrescriptionItem,
   isNonClinicalAppointment,
+  isPreventiveScreeningAppointment,
   formatStaffTimestamp,
   CONSULTATION_TYPES,
   getEffectiveAppointmentStage,
@@ -29,6 +30,8 @@ import { syncConsultationToTriageApi } from "@/lib/triageSync";
 import { logUserActivity } from "@/lib/activityLogger";
 import { createDispensaryNotification } from "@/lib/notificationService";
 import { syncAppointmentUpdateToSheet } from "@/lib/googleSheetsSync";
+import { getScreeningDb } from "@/lib/preventiveScreening";
+import { extractScreeningIdFromAppointment } from "@/components/appointments/ScreeningSummaryBlock";
 import {
   Stethoscope,
   Search,
@@ -351,8 +354,9 @@ export default function DoctorDeskPage() {
         user?.displayName?.trim() ||
         "Medical Officer";
 
-      const updatePayload = {
-        status: "pharmacy_queue",
+      const isScreening = isPreventiveScreeningAppointment(activePatient);
+      const updatePayload: Record<string, any> = {
+        status: isScreening ? "completed" : "pharmacy_queue",
         doctorConsultedAt: now,
         doctorName: docDoctorName,
         doctorEmail: user?.email || "doctor@esic.gov.in",
@@ -362,6 +366,10 @@ export default function DoctorDeskPage() {
         doctorNotes: doctorNotes.trim(),
         updatedAt: now,
       };
+      if (isScreening) {
+        updatePayload.isCompleted = true;
+        updatePayload.completedAt = now;
+      }
 
       const activeDb = getBookingDb() || bookingDb;
       const docRef = doc(activeDb, "dispensary_appointments", activePatient.id);
@@ -419,23 +427,56 @@ export default function DoctorDeskPage() {
         console.warn("Google Sheet doctor sync notice:", e)
       );
 
-      // Real-time notification delivered to the Pharmacist of that dispensary
-      createDispensaryNotification({
-        targetDispensary: activePatient.dispensaryName || staffDispensary,
-        targetDispensaryRole: "Pharmacist",
-        title: "Prescription Sent to Pharmacy",
-        message: `${docDoctorName} (${consultationType}) completed consultation for ${activePatient.ipName} (${activePatient.tokenNo}) with ${cleanPrescriptions.length} prescribed item(s). Ready for dispensation.`,
-        link: "/dispensary/pharmacy",
-        tokenNo: activePatient.tokenNo,
-      }).catch((e) => console.warn("Pharmacist notification dispatch warning:", e));
+      // Automatically mark linked Preventive Screening record as "mo_reviewed" when Doctor prescribes/completes
+      const linkedScreeningId = extractScreeningIdFromAppointment(activePatient);
+      if (linkedScreeningId) {
+        const sDb = getScreeningDb();
+        if (sDb) {
+          getDocs(
+            query(
+              collection(sDb, "preventive_screenings"),
+              where("screeningId", "==", linkedScreeningId),
+              limit(1)
+            )
+          )
+            .then((snap) => {
+              if (!snap.empty) {
+                return updateDoc(snap.docs[0].ref, {
+                  careStatus: "mo_reviewed",
+                  moRemarks: doctorNotes.trim() || consultationType.trim() || "",
+                  updatedAt: new Date().toISOString(),
+                });
+              }
+            })
+            .catch((e) => console.warn("Screening MO Reviewed sync notice:", e));
+        }
+      }
+
+      // Real-time notification delivered to the Pharmacist of that dispensary (clinical only, screening skips pharmacy)
+      if (!isScreening) {
+        createDispensaryNotification({
+          targetDispensary: activePatient.dispensaryName || staffDispensary,
+          targetDispensaryRole: "Pharmacist",
+          title: "Prescription Sent to Pharmacy",
+          message: `${docDoctorName} (${consultationType}) completed consultation for ${activePatient.ipName} (${activePatient.tokenNo}) with ${cleanPrescriptions.length} prescribed item(s). Ready for dispensation.`,
+          link: "/dispensary/pharmacy",
+          tokenNo: activePatient.tokenNo,
+        }).catch((e) => console.warn("Pharmacist notification dispatch warning:", e));
+      }
 
       logUserActivity(user?.email, {
-        desc: `Doctor Consultation Completed: ${activePatient.ipName} (Token No: ${activePatient.tokenNo}), Consultation Type: ${consultationType}, sent to Pharmacy queue`,
+        desc: isScreening
+          ? `Doctor Consultation Completed (MO Reviewed): ${activePatient.ipName} (Token No: ${activePatient.tokenNo}), Consultation Type: ${consultationType}`
+          : `Doctor Consultation Completed: ${activePatient.ipName} (Token No: ${activePatient.tokenNo}), Consultation Type: ${consultationType}, sent to Pharmacy queue`,
         type: "appointment",
         extraData: { tokenNo: activePatient.tokenNo, action: "doctor_status" },
       });
 
-      toast.success(`Consultation recorded and forwarded to Pharmacy.`);
+      toast.success(
+        isScreening
+          ? "Consultation recorded and screening marked MO Reviewed."
+          : "Consultation recorded and forwarded to Pharmacy."
+      );
       setConsultModalOpen(false);
       setActivePatient(null);
       setConsultationType("");
@@ -625,7 +666,7 @@ export default function DoctorDeskPage() {
               : "No completed consultations recorded for this date"}
           </div>
           <p className="text-xs text-slate-400 max-w-sm mx-auto">
-            Once patients are checked in at the Reception Desk, they will immediately appear in this consultation queue.
+            Once patients are checked in at the Registration Desk, they will immediately appear in this consultation queue.
           </p>
         </div>
       ) : (
@@ -692,10 +733,10 @@ export default function DoctorDeskPage() {
                         setSummaryModalOpen(true);
                       }}
                       className="px-2.5 py-1 text-blue-700 hover:bg-blue-50 border border-blue-200 bg-blue-50/40 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer active:scale-95"
-                      title={isNonClinicalAppointment(app) ? "View Non-Clinical Summary" : "View Clinical Summary"}
+                      title={isNonClinicalAppointment(app) ? "View Non-Clinical Summary" : "View Case Summary"}
                     >
                       <FileText className="w-3.5 h-3.5 text-blue-600" />
-                      <span>{isNonClinicalAppointment(app) ? "Non-Clinical summary" : "Clinical summary"}</span>
+                      <span>{isNonClinicalAppointment(app) ? "Non-Clinical summary" : "Case summary"}</span>
                     </button>
 
                     {isCompleted ? (
@@ -936,10 +977,10 @@ export default function DoctorDeskPage() {
                       setSummaryModalOpen(true);
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-blue-700 hover:bg-blue-50 border border-blue-200 bg-blue-50/50 rounded-lg text-xs font-bold transition shadow-2xs cursor-pointer active:scale-95"
-                    title={isNonClinicalAppointment(activePatient) ? "Review Triage Non-Clinical Summary" : "Review Triage Clinical Summary"}
+                    title={isNonClinicalAppointment(activePatient) ? "Review Triage Non-Clinical Summary" : "Review Triage Case Summary"}
                   >
                     <FileText className="w-3.5 h-3.5 text-blue-600" />
-                    <span>{isNonClinicalAppointment(activePatient) ? "Non-Clinical summary" : "Clinical summary"}</span>
+                    <span>{isNonClinicalAppointment(activePatient) ? "Non-Clinical summary" : "Case summary"}</span>
                   </button>
                   <span className="text-slate-500 font-medium">
                     {activePatient.age ? `${activePatient.age} yrs` : ""} {activePatient.gender}
