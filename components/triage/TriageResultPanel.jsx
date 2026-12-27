@@ -1448,10 +1448,10 @@ export const TriageResultPanel = ({
       }
     }
 
-    // Prioritize facilities where booking is OPEN to the very top of the directory
+    // Show ONLY facilities that are currently Accepting bookings (unless typing a live search query)
     const acceptingFacs = orderedFacs.filter((f) => isFacilityAccepting(f));
-    const offlineFacs = orderedFacs.filter((f) => !isFacilityAccepting(f));
-    orderedFacs = [...acceptingFacs, ...offlineFacs];
+    const offlineMatchingFacs = isLiveTextFilter ? orderedFacs.filter((f) => !isFacilityAccepting(f)) : [];
+    orderedFacs = [...acceptingFacs, ...offlineMatchingFacs];
 
     const seenKeys = new Set();
     const dedupedFacs = [];
