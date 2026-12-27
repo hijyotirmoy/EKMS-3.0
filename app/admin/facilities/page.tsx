@@ -85,7 +85,13 @@ export default function AdminFacilitiesPage() {
       deltaMap[fac.name] = next;
     }
     setAvailabilityMap((prev) => ({ ...prev, ...deltaMap }));
+    setFacilities((prev) =>
+      prev.map((item) => (item.id === fac.id ? { ...item, acceptingAppointments: next } : item))
+    );
     updateFacilityAvailabilityKeys(deltaMap);
+    if (db && fac.id) {
+      setDoc(doc(db, "facilities", fac.id), { acceptingAppointments: next }, { merge: true }).catch(() => {});
+    }
     toast.success(`${fac.name} marked as ${next ? "Accepting" : "Not Accepting"}`);
   };
 
