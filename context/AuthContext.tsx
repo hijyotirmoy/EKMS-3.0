@@ -59,19 +59,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const data = snap.data() as UserProfile;
         setUserProfile(data);
         return data;
-      } else {
-        // Auto-provision profile if missing
-        const newProfile: UserProfile = {
-          email: email,
-          displayName: currentUser.displayName || email.split("@")[0],
-          name: currentUser.displayName || email.split("@")[0],
-          role: "Agent",
-          createdAt: Date.now(),
-        };
-        await setDoc(userDocRef, newProfile, { merge: true });
-        setUserProfile(newProfile);
-        return newProfile;
       }
+
+      // Check if profile exists under another doc ID (e.g. UID or mixed case) before auto-provisioning
+      const altSnap = await getDocs(query(collection(db, "users"), where("email", "==", email)));
+      if (!altSnap.empty) {
+        const altData = altSnap.docs[0].data() as UserProfile;
+        setUserProfile(altData);
+        return altData;
+      }
+
+      // Auto-provision profile ONLY when no user record exists anywhere
+      const newProfile: UserProfile = {
+        email: email,
+        displayName: currentUser.displayName || email.split("@")[0],
+        name: currentUser.displayName || email.split("@")[0],
+        role: "Agent",
+        createdAt: Date.now(),
+      };
+      await setDoc(userDocRef, newProfile, { merge: true });
+      setUserProfile(newProfile);
+      return newProfile;
     } catch (err) {
       console.error("Error fetching user profile:", err);
       return null;
@@ -128,22 +136,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         unsubProfile = onSnapshot(
           userDocRef,
-          (snap) => {
+          async (snap) => {
             clearTimeout(snapTimeout);
-            let profileData: UserProfile;
+            let profileData: UserProfile | null = null;
             if (snap.exists()) {
               profileData = snap.data() as UserProfile;
               setUserProfile(profileData);
             } else {
-              profileData = {
-                email: email,
-                displayName: currentUser.displayName || email.split("@")[0],
-                name: currentUser.displayName || email.split("@")[0],
-                role: "Agent",
-                createdAt: Date.now(),
-              };
-              setDoc(userDocRef, profileData, { merge: true });
-              setUserProfile(profileData);
+              // Ignore empty cache-only snapshots so existing Dispensary/Admin roles are never overwritten
+              if (snap.metadata?.fromCache) {
+                return;
+              }
+              profileData = await fetchUserProfile(currentUser);
+              if (!profileData) {
+                setLoading(false);
+                return;
+              }
             }
 
             // Sync active user account to storage for consistent booking attribution across all modules

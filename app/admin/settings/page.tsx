@@ -184,7 +184,7 @@ export default function AdminSettingsPage() {
           }
           setAvailabilityMap(data.availability);
           try {
-            localStorage.setItem("ekms_facility_availability_v2", JSON.stringify(data.availability));
+            localStorage.setItem(FACILITY_AVAILABILITY_KEY, JSON.stringify(data.availability));
             if (incomingTs > 0) {
               localStorage.setItem(FACILITY_AVAILABILITY_TS_KEY, String(incomingTs));
             }

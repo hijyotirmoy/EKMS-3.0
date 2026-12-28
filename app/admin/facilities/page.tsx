@@ -15,7 +15,8 @@ import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
 import { Facility } from "@/lib/types";
 import { logUserActivity } from "@/lib/activityLogger";
-import { getCachedFacilities } from "@/lib/clientCache";
+import { getCachedFacilities, setCachedFacilities } from "@/lib/clientCache";
+import { DEFAULT_ASSAM_FACILITIES } from "@/lib/assamLocations";
 import {
   getFacilityAvailabilityMap,
   updateFacilityAvailabilityKeys,
@@ -130,9 +131,40 @@ export default function AdminFacilitiesPage() {
     const unsubscribe = onSnapshot(
       collection(db, "facilities"),
       (snapshot) => {
+        const defaultByName = new Map<string, any>();
+        (DEFAULT_ASSAM_FACILITIES || []).forEach((df: any) => {
+          const n = String(df.name || "").toLowerCase().trim();
+          if (n) defaultByName.set(n, df);
+        });
+
         const snapList: Facility[] = [];
         snapshot.forEach((d) => {
-          snapList.push({ id: d.id, ...(d.data() as Omit<Facility, "id">) });
+          const dData = d.data() as any;
+          const defMatch = defaultByName.get(String(dData.name || "").toLowerCase().trim());
+          const resolvedLat =
+            dData.latitude ?? dData.lat ?? defMatch?.lat ?? defMatch?.latitude ?? null;
+          const resolvedLng =
+            dData.longitude ?? dData.lng ?? defMatch?.lng ?? defMatch?.longitude ?? null;
+
+          // Backfill missing coordinates directly into Firestore so DB always has them
+          if (
+            (dData.latitude == null || dData.longitude == null) &&
+            resolvedLat != null &&
+            resolvedLng != null
+          ) {
+            setDoc(
+              doc(db, "facilities", d.id),
+              { latitude: resolvedLat, longitude: resolvedLng, lat: resolvedLat, lng: resolvedLng },
+              { merge: true }
+            ).catch(() => {});
+          }
+
+          snapList.push({
+            id: d.id,
+            ...dData,
+            latitude: resolvedLat,
+            longitude: resolvedLng,
+          });
         });
 
         const masterList = (getCachedFacilities() as Facility[]) || [];
@@ -149,6 +181,7 @@ export default function AdminFacilitiesPage() {
         const combined = Array.from(mergedMap.values());
         combined.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
         setFacilities(combined);
+        setCachedFacilities(combined);
         setLoading(false);
       },
       (err) => console.error("Facilities sync error:", err)
@@ -325,8 +358,10 @@ export default function AdminFacilitiesPage() {
       setFacAddress(fac.address || "");
       setFacPincode(fac.pincode || "");
       setFacMapLink(fac.mapLink || "");
-      setFacLatitude(fac.latitude !== undefined && fac.latitude !== null ? String(fac.latitude) : "");
-      setFacLongitude(fac.longitude !== undefined && fac.longitude !== null ? String(fac.longitude) : "");
+      const initLat = fac.latitude ?? (fac as any).lat;
+      const initLng = fac.longitude ?? (fac as any).lng;
+      setFacLatitude(initLat !== undefined && initLat !== null ? String(initLat) : "");
+      setFacLongitude(initLng !== undefined && initLng !== null ? String(initLng) : "");
 
       // Type
       if (distinctTypes.includes(fac.type || "")) {
@@ -425,6 +460,8 @@ export default function AdminFacilitiesPage() {
       state: finalState || "Assam",
       latitude: latVal,
       longitude: lngVal,
+      lat: latVal,
+      lng: lngVal,
       mapLink: facMapLink.trim(),
       updatedAt: Date.now(),
     };
@@ -894,13 +931,17 @@ export default function AdminFacilitiesPage() {
                     <td className="p-4 font-semibold text-slate-800">{fac.district || "—"}</td>
                     <td className="p-4 text-slate-600">{fac.state || "Assam"}</td>
                     <td className="p-4 text-center text-[11px] text-slate-500 font-mono">
-                      {fac.latitude && fac.longitude ? (
-                        <span className="text-emerald-700 font-bold">
-                          {fac.latitude}, {fac.longitude}
-                        </span>
-                      ) : (
-                        <span className="text-slate-300">—</span>
-                      )}
+                      {(() => {
+                        const lat = fac.latitude ?? (fac as any).lat;
+                        const lng = fac.longitude ?? (fac as any).lng;
+                        return lat && lng ? (
+                          <span className="text-emerald-700 font-bold">
+                            {lat}, {lng}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        );
+                      })()}
                     </td>
                     <td className="p-4 text-center whitespace-nowrap">
                       {(() => {

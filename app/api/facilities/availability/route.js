@@ -34,7 +34,7 @@ async function loadFromDbIfNeeded(force = false) {
     for (const ctx of dbs) {
       try {
         if (ctx.type === "admin") {
-          const snap = await ctx.db.collection("system_meta").doc("facility_availability").get();
+          const snap = await ctx.db.collection("system_meta").doc("facility_availability_v3").get();
           if (snap.exists) {
             const data = snap.data() || {};
             const loaded = data.availability;
@@ -45,7 +45,7 @@ async function loadFromDbIfNeeded(force = false) {
             }
           }
         } else {
-          const snap = await getDoc(doc(ctx.db, "system_meta", "facility_availability"));
+          const snap = await getDoc(doc(ctx.db, "system_meta", "facility_availability_v3"));
           if (snap.exists()) {
             const data = snap.data() || {};
             const loaded = data.availability;
@@ -118,13 +118,13 @@ export async function POST(request) {
       await Promise.allSettled(
         dbs.map(async (ctx) => {
           if (ctx.type === "admin") {
-            await ctx.db.collection("system_meta").doc("facility_availability").set(
+            await ctx.db.collection("system_meta").doc("facility_availability_v3").set(
               { availability: serverAvailabilityMap, updatedAt: serverUpdatedAt },
               { merge: !shouldReplace }
             );
           } else {
             await setDoc(
-              doc(ctx.db, "system_meta", "facility_availability"),
+              doc(ctx.db, "system_meta", "facility_availability_v3"),
               { availability: serverAvailabilityMap, updatedAt: serverUpdatedAt },
               { merge: !shouldReplace }
             );
