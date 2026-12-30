@@ -12,10 +12,13 @@ import {
   where,
   orderBy,
   limit,
+  getDocs,
   onSnapshot,
 } from "firebase/firestore";
-import { auth } from "@/lib/firebase";
+import { auth, getBookingDb } from "@/lib/firebase";
+import { getCachedAppointments } from "@/lib/clientCache";
 import { logUserActivity } from "@/lib/activityLogger";
+import { useStaffDirectory } from "@/lib/useStaffDirectory";
 import {
   ASSAM_DISTRICTS,
   BeneficiaryType,
@@ -49,6 +52,7 @@ import {
 export default function PreventiveScreeningPage() {
   const { userProfile, isLoggedIn } = useAuth();
   const { toast } = usePopup();
+  const { staffMap } = useStaffDirectory();
 
   const [activeTab, setActiveTab] = useState<"new" | "my" | "all">("new");
   const [activeDomainTab, setActiveDomainTab] = useState<"all" | "tb" | "anaemia" | "ncd">("all");
@@ -67,11 +71,13 @@ export default function PreventiveScreeningPage() {
 
   // Questions State (nothing selected by default)
   const [answers, setAnswers] = useState<Record<string, ScreeningAnswerValue>>({});
+  const [otherSymptoms, setOtherSymptoms] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   // Answer Sheet Modal & Right-side Triage/Facility Panel State
   const [activeAnswerSheet, setActiveAnswerSheet] = useState<ScreeningRecord | null>(null);
   const [editingRecord, setEditingRecord] = useState<ScreeningRecord | null>(null);
+  const [isEditMode, setIsEditMode] = useState(false);
   const [screeningResult, setScreeningResult] = useState<any>(null);
   const [screeningIntake, setScreeningIntake] = useState<any>(null);
 
@@ -82,6 +88,7 @@ export default function PreventiveScreeningPage() {
   const [loadingAll, setLoadingAll] = useState(false);
   const [historySearch, setHistorySearch] = useState("");
   const [agentFilter, setAgentFilter] = useState("all");
+  const [bookedScreeningIds, setBookedScreeningIds] = useState<Set<string>>(new Set());
   const [dateFilter, setDateFilter] = useState<"all" | "today" | "tomorrow" | "custom">("today");
   const [customDate, setCustomDate] = useState("");
   const [historyPage, setHistoryPage] = useState(1);
@@ -90,6 +97,35 @@ export default function PreventiveScreeningPage() {
   useEffect(() => {
     document.title = "Preventive Screening";
   }, []);
+
+  // Track which screeningIds have an active booked appointment (for S vs S+B column)
+  useEffect(() => {
+    const bDb = getBookingDb();
+    if (!bDb || !isLoggedIn) return;
+    const q = query(
+      collection(bDb, "dispensary_appointments"),
+      orderBy("createdAt", "desc"),
+      limit(500)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const ids = new Set<string>();
+        snap.forEach((d) => {
+          const data = d.data() as any;
+          if (data.status === "cancelled") return;
+          [data.screeningId, data.case_ref, data.caseRef].forEach((val) => {
+            if (val && String(val).trim()) {
+              ids.add(String(val).trim().toUpperCase());
+            }
+          });
+        });
+        setBookedScreeningIds(ids);
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [isLoggedIn]);
 
   useEffect(() => {
     const numAge = Number(age);
@@ -228,6 +264,7 @@ export default function PreventiveScreeningPage() {
 
   const handleResetForm = () => {
     setEditingRecord(null);
+    setIsEditMode(false);
     setBeneficiaryType("");
     setDependentRelation("");
     setName("");
@@ -239,12 +276,102 @@ export default function PreventiveScreeningPage() {
     setChannel("");
     setConsentObtained(true);
     setAnswers({});
+    setOtherSymptoms("");
     setScreeningResult(null);
     setScreeningIntake(null);
   };
 
+  const buildResultObj = (rec: ScreeningRecord) => {
+    const flags = [
+      rec.tbRiskFlagged ? `TB (${rec.tbFlagCount})` : null,
+      rec.anaemiaRiskFlagged ? `Anaemia (${rec.anaemiaFlagCount})` : null,
+      rec.ncdRiskFlagged ? `NCD (${rec.ncdFlagCount})` : null,
+    ].filter(Boolean);
+    const summaryShort = `${rec.screeningId} • ${
+      rec.overallOutcome === "screen_positive" ? "Screen-Positive" : "Screen-Negative"
+    }${flags.length ? ` (${flags.join(", ")})` : ""}`;
+    const flaggedQuestions = SCREENING_QUESTIONS.filter(
+      (q) => rec.answers?.[q.id] === q.riskAnswer
+    ).map((q) => ({
+      id: q.id,
+      domain: q.domain,
+      question: q.question,
+      answer: rec.answers[q.id],
+    }));
+    const intakeObj = {
+      caller_name: rec.name,
+      phone: rec.phone,
+      ip_number: rec.ipNumber,
+      age: String(rec.age),
+      sex: rec.sex,
+      district: rec.district,
+      call_type: "preventive_screening",
+      isPreventiveScreening: true,
+      hasScreeningSummary: true,
+      screeningId: rec.screeningId,
+      screeningData: {
+        ...rec,
+        flaggedQuestions,
+      },
+    };
+    const cachedAppt = getCachedAppointments().find(
+      (a: any) =>
+        a &&
+        a.status !== "cancelled" &&
+        (a.screeningId === rec.screeningId ||
+          a.case_ref === rec.screeningId ||
+          a.caseRef === rec.screeningId)
+    );
+    setScreeningIntake(intakeObj);
+    setScreeningResult((prev: any) => ({
+      id: rec.screeningId,
+      case_ref: rec.screeningId,
+      case_id: rec.screeningId,
+      isPreventiveScreening: true,
+      hasScreeningSummary: true,
+      screeningId: rec.screeningId,
+      screeningSummaryShort: summaryShort,
+      screeningData: intakeObj.screeningData,
+      intake: intakeObj,
+      booked_appointment:
+        (prev?.case_ref === rec.screeningId ? prev?.booked_appointment : undefined) ||
+        cachedAppt ||
+        undefined,
+      triage: {
+        urgency_level: rec.overallOutcome === "screen_positive" ? "MODERATE" : "MILD",
+        urgency_score: rec.overallOutcome === "screen_positive" ? 5 : 2,
+      },
+    }));
+
+    // Also check Firestore dispensary_appointments in background so Modify Booking shows even after reload
+    const bDb = getBookingDb();
+    if (bDb && rec.screeningId && !cachedAppt) {
+      getDocs(
+        query(
+          collection(bDb, "dispensary_appointments"),
+          where("screeningId", "==", rec.screeningId),
+          limit(5)
+        )
+      )
+        .then((snap) => {
+          const found = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .find((a) => a.status !== "cancelled");
+          if (found) {
+            setScreeningResult((prev: any) =>
+              prev && prev.case_ref === rec.screeningId && !prev.booked_appointment
+                ? { ...prev, booked_appointment: found }
+                : prev
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
   const handleStartEdit = (rec: ScreeningRecord) => {
     setEditingRecord(rec);
+    setIsEditMode(true);
     setBeneficiaryType(rec.beneficiaryType || "");
     setDependentRelation(rec.dependentRelation || "");
     setName(rec.name || "");
@@ -256,7 +383,9 @@ export default function PreventiveScreeningPage() {
     setChannel(rec.channel || "");
     setConsentObtained(rec.consentObtained !== false);
     setAnswers({ ...(rec.answers || {}) });
+    setOtherSymptoms(rec.otherSymptoms || "");
     setActiveDomainTab("all");
+    buildResultObj(rec);
     setActiveTab("new");
   };
 
@@ -324,60 +453,13 @@ export default function PreventiveScreeningPage() {
       const evaluation = evaluateScreeningRisk(finalAnswers);
       const nowIso = new Date().toISOString();
       const agentEmail = (userProfile?.email || auth?.currentUser?.email || "").toLowerCase().trim();
-      const agentName = userProfile?.name || agentEmail || "Agent";
-
-      const buildResultObj = (rec: ScreeningRecord) => {
-        const flags = [
-          rec.tbRiskFlagged ? `TB (${rec.tbFlagCount})` : null,
-          rec.anaemiaRiskFlagged ? `Anaemia (${rec.anaemiaFlagCount})` : null,
-          rec.ncdRiskFlagged ? `NCD (${rec.ncdFlagCount})` : null,
-        ].filter(Boolean);
-        const summaryShort = `${rec.screeningId} • ${
-          rec.overallOutcome === "screen_positive" ? "Screen-Positive" : "Screen-Negative"
-        }${flags.length ? ` (${flags.join(", ")})` : ""}`;
-        const flaggedQuestions = SCREENING_QUESTIONS.filter(
-          (q) => rec.answers?.[q.id] === q.riskAnswer
-        ).map((q) => ({
-          id: q.id,
-          domain: q.domain,
-          question: q.question,
-          answer: rec.answers[q.id],
-        }));
-        const intakeObj = {
-          caller_name: rec.name,
-          phone: rec.phone,
-          ip_number: rec.ipNumber,
-          age: String(rec.age),
-          sex: rec.sex,
-          district: rec.district,
-          call_type: "preventive_screening",
-          isPreventiveScreening: true,
-          hasScreeningSummary: true,
-          screeningId: rec.screeningId,
-          screeningData: {
-            ...rec,
-            flaggedQuestions,
-          },
-        };
-        setScreeningIntake(intakeObj);
-        setScreeningResult((prev: any) => ({
-          id: rec.screeningId,
-          case_ref: rec.screeningId,
-          case_id: rec.screeningId,
-          isPreventiveScreening: true,
-          hasScreeningSummary: true,
-          screeningId: rec.screeningId,
-          screeningSummaryShort: summaryShort,
-          screeningData: intakeObj.screeningData,
-          intake: intakeObj,
-          booked_appointment:
-            prev?.case_ref === rec.screeningId ? prev?.booked_appointment : undefined,
-          triage: {
-            urgency_level: rec.overallOutcome === "screen_positive" ? "MODERATE" : "MILD",
-            urgency_score: rec.overallOutcome === "screen_positive" ? 5 : 2,
-          },
-        }));
-      };
+      const agentPrefix = agentEmail.includes("@") ? agentEmail.split("@")[0] : agentEmail;
+      const agentName =
+        userProfile?.name ||
+        staffMap[agentEmail] ||
+        staffMap[agentPrefix] ||
+        agentPrefix ||
+        "Agent";
 
       if (editingRecord) {
         const updatePayload = {
@@ -392,6 +474,7 @@ export default function PreventiveScreeningPage() {
           channel,
           consentObtained,
           answers: finalAnswers,
+          otherSymptoms: otherSymptoms.trim(),
           ...evaluation,
           updatedAt: nowIso,
         };
@@ -427,6 +510,7 @@ export default function PreventiveScreeningPage() {
           channel,
           consentObtained,
           answers: finalAnswers,
+          otherSymptoms: otherSymptoms.trim(),
           ...evaluation,
           careStatus: "screened",
           moRemarks: "",
@@ -448,6 +532,7 @@ export default function PreventiveScreeningPage() {
         });
 
         toast.success(`Screening ${screeningId} saved! You can now book an appointment on the right.`);
+        setIsEditMode(false);
         setEditingRecord(createdRecord);
         buildResultObj(createdRecord);
       }
@@ -463,8 +548,21 @@ export default function PreventiveScreeningPage() {
   };
 
   const normalizeAgentName = (rec: ScreeningRecord) => {
-    const raw = (rec.screenedByName || rec.screenedByEmail || "Agent").trim();
-    return raw.includes("@") ? raw.split("@")[0] : raw;
+    const email = (rec.screenedByEmail || "").toLowerCase().trim();
+    const emailPrefix = email.includes("@") ? email.split("@")[0] : email;
+    const rawName = (rec.screenedByName || "").trim();
+    const rawLower = rawName.toLowerCase();
+    const rawPrefix = rawLower.includes("@") ? rawLower.split("@")[0] : rawLower;
+
+    const mapped =
+      (email && staffMap[email]) ||
+      (emailPrefix && staffMap[emailPrefix]) ||
+      (rawLower && staffMap[rawLower]) ||
+      (rawPrefix && staffMap[rawPrefix]);
+    if (mapped) return mapped;
+
+    const fallback = rawName || email || "Agent";
+    return fallback.includes("@") ? fallback.split("@")[0] : fallback;
   };
 
   const activeListSource = activeTab === "all" ? allScreenings : myScreenings;
@@ -478,7 +576,7 @@ export default function PreventiveScreeningPage() {
       }
     });
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [activeListSource]);
+  }, [activeListSource, staffMap]);
 
   const getLocalDateStr = (offsetDays = 0) => {
     const d = new Date();
@@ -597,7 +695,7 @@ export default function PreventiveScreeningPage() {
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] w-full max-w-full items-start">
           {/* LEFT COLUMN: Beneficiary Details + Screening Questions */}
           <form onSubmit={handleSubmit} className="space-y-5 min-w-0">
-          {editingRecord && (
+          {isEditMode && editingRecord && (
             <div className="bg-blue-50 border border-blue-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
               <div className="text-xs font-bold text-blue-900">
                 Editing Answer Sheet{" "}
@@ -887,6 +985,31 @@ export default function PreventiveScreeningPage() {
               );
             })}
 
+            {/* D. Any Other Symptoms */}
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+              <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900">D. Any Other Symptoms</h3>
+                {otherSymptoms.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setOtherSymptoms("")}
+                    className="text-xs font-semibold px-3 py-1 rounded-lg border bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100 cursor-pointer transition"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="p-4">
+                <textarea
+                  value={otherSymptoms}
+                  onChange={(e) => setOtherSymptoms(e.target.value)}
+                  rows={3}
+                  placeholder="Type any other symptoms, complaints, or clinical notes reported by the beneficiary..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 resize-y"
+                />
+              </div>
+            </div>
+
             {/* Bottom Submit Bar */}
             <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-4">
@@ -1038,6 +1161,12 @@ export default function PreventiveScreeningPage() {
                           <span className="text-emerald-700 font-medium">Low risk</span>
                         )}
                       </div>
+                      {sd.otherSymptoms && String(sd.otherSymptoms).trim() && (
+                        <div>
+                          <strong className="text-slate-900">Other Symptoms:</strong>{" "}
+                          <span className="text-slate-700 font-medium">{sd.otherSymptoms}</span>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
@@ -1058,6 +1187,7 @@ export default function PreventiveScreeningPage() {
               </div>
             ) : (
               <TriageResultPanel
+                key={screeningResult?.case_ref || "none"}
                 result={screeningResult}
                 loading={false}
                 callerIntake={screeningIntake || {}}
@@ -1069,12 +1199,36 @@ export default function PreventiveScreeningPage() {
                 onUpdateLocation={() => {}}
                 onRunTriageWithPincode={() => {}}
                 onDirectiveChange={() => {}}
-                onForwardSuccess={() => {}}
+                onForwardSuccess={(statusData: any) => {
+                  if (statusData) {
+                    setScreeningResult((prev: any) =>
+                      prev
+                        ? {
+                            ...prev,
+                            is_forwarded: true,
+                            forwarded_at: statusData?.timestamp || new Date().toISOString(),
+                            dispatch_id: statusData?.dispatchId,
+                            forwarded_to: statusData?.teamName,
+                            forwarded_facility_name: statusData?.facilityName || statusData?.teamName,
+                            forwarded_short_name: statusData?.shortName,
+                            status: "forwarded",
+                            dispatch_info: statusData,
+                          }
+                        : prev
+                    );
+                  }
+                }}
                 onStartScreening={() => {}}
                 onAppointmentBooked={(bookingData: any) => {
                   if (bookingData) {
                     setScreeningResult((prev: any) =>
-                      prev ? { ...prev, booked_appointment: bookingData } : prev
+                      prev
+                        ? {
+                            ...prev,
+                            is_fresh_triage: false,
+                            booked_appointment: bookingData,
+                          }
+                        : prev
                     );
                   }
                 }}
@@ -1204,7 +1358,9 @@ export default function PreventiveScreeningPage() {
                     <th className="py-2.5 px-3">Beneficiary</th>
                     <th className="py-2.5 px-3">District / Age / Sex</th>
                     <th className="py-2.5 px-3">Outcome</th>
+                    <th className="py-2.5 px-3">Type</th>
                     <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3">Screened By</th>
                     <th className="py-2.5 px-3 text-right">Action</th>
                   </tr>
                 </thead>
@@ -1257,6 +1413,30 @@ export default function PreventiveScreeningPage() {
                             </span>
                           )}
                         </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {(() => {
+                            const sid = (rec.screeningId || "").trim().toUpperCase();
+                            const isBooked = Boolean(
+                              (sid && bookedScreeningIds.has(sid)) ||
+                                (rec.referredFacility && rec.referredFacility.trim())
+                            );
+                            return isBooked ? (
+                              <span
+                                title="Screening + Booking"
+                                className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200"
+                              >
+                                S+B
+                              </span>
+                            ) : (
+                              <span
+                                title="Only Screening"
+                                className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200"
+                              >
+                                S
+                              </span>
+                            );
+                          })()}
+                        </td>
                         <td className="py-3 px-3">
                           <select
                             value={rec.careStatus || "screened"}
@@ -1271,6 +1451,10 @@ export default function PreventiveScreeningPage() {
                               </option>
                             ))}
                           </select>
+                        </td>
+                        <td className="py-3 px-3 text-[11px] text-slate-600">
+                          <div className="font-medium text-slate-800">{normalizeAgentName(rec)}</div>
+                          <div className="text-[10px] text-slate-400">{rec.channel}</div>
                         </td>
                         <td className="py-3 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">

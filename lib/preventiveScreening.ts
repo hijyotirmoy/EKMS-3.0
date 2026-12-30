@@ -41,6 +41,7 @@ export interface ScreeningRecord {
   channel: ScreeningChannel;
   consentObtained: boolean;
   answers: Record<string, ScreeningAnswerValue>;
+  otherSymptoms?: string;
   tbRiskFlagged: boolean;
   anaemiaRiskFlagged: boolean;
   ncdRiskFlagged: boolean;

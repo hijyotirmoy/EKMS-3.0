@@ -42,7 +42,7 @@ import { CaseHandoverForwarding } from "./CaseHandoverForwarding";
 import { getCachedCases, getCachedFacilities, setCachedFacilities } from "@/lib/clientCache";
 import { isFacilityAccepting, syncFacilityAvailability } from "@/lib/facilityAvailability";
 import { db } from "@/lib/firebase";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs, onSnapshot } from "firebase/firestore";
 import facilitiesCacheData from "@/data/facilities_cache.json";
 import { MapWrapper } from "./map/MapWrapper";
 import { ASSAM_DISTRICTS } from "@/lib/districts";
@@ -862,6 +862,7 @@ export const TriageResultPanel = ({
 
   useEffect(() => {
     const caseRef = propCaseRef || result?.case_ref || result?.case_id || result?.id;
+    setExternalActionTrigger(null);
     if ((isFreshTriage || result?.is_fresh_triage) && !result?.booked_appointment) {
       setBookedStatus(null);
       setForwardedStatus(null);
@@ -1116,10 +1117,10 @@ export const TriageResultPanel = ({
 
   useEffect(() => {
     let active = true;
-    const syncLiveFacilities = async () => {
-      try {
-        syncFacilityAvailability();
-        const snap = await getDocs(collection(db, "facilities"));
+    syncFacilityAvailability();
+    const unsubFacilities = onSnapshot(
+      collection(db, "facilities"),
+      (snap) => {
         if (!active || snap.empty) return;
         const list = snap.docs.map((d) => {
           const data = d.data();
@@ -1135,17 +1136,18 @@ export const TriageResultPanel = ({
           setLiveFacilities(list);
           setCachedFacilities(list);
         }
-      } catch (e) {
+      },
+      (e) => {
         console.warn("Triage live facilities sync notice:", e?.message);
       }
-    };
-    syncLiveFacilities();
+    );
 
     const handleAvailChange = () => setAvailabilityVersion((v) => v + 1);
     window.addEventListener("facility_availability_change", handleAvailChange);
     window.addEventListener("storage", handleAvailChange);
     return () => {
       active = false;
+      unsubFacilities();
       window.removeEventListener("facility_availability_change", handleAvailChange);
       window.removeEventListener("storage", handleAvailChange);
     };
@@ -1168,24 +1170,34 @@ export const TriageResultPanel = ({
 
   const isFacilityBooked = (f) => {
     if (!f || !f.name) return false;
+    const bookedId =
+      bookedStatus?.facilityId ||
+      bookedStatus?.dispensaryId ||
+      result?.booked_appointment?.facilityId ||
+      result?.booked_appointment?.dispensaryId ||
+      "";
+    if (bookedId && f.id && String(bookedId) === String(f.id)) return true;
+
     const rawBooked =
       bookedStatus?.facilityName ||
       bookedStatus?.dispensaryName ||
+      bookedStatus?.facilityShortName ||
       result?.booked_appointment?.facilityName ||
       result?.booked_appointment?.dispensaryName ||
+      result?.booked_appointment?.facilityShortName ||
       "";
-    const bookedName = rawBooked.toLowerCase().trim();
+    const bookedName = rawBooked.toLowerCase().replace(/[^a-z0-9]/g, " ").replace(/\s+/g, " ").trim();
     if (!bookedName) return false;
     const genericCategoryNames = new Set([
       "esis dispensary",
       "esic hospital",
       "district hospital",
       "govt district hospital",
-      "tie-up hospital",
-      "tie-up facility",
+      "tie up hospital",
+      "tie up facility",
     ]);
     if (genericCategoryNames.has(bookedName)) return false;
-    const currentName = f.name.toLowerCase().trim();
+    const currentName = f.name.toLowerCase().replace(/[^a-z0-9]/g, " ").replace(/\s+/g, " ").trim();
     return bookedName === currentName || bookedName.includes(currentName) || currentName.includes(bookedName);
   };
 
@@ -1297,23 +1309,28 @@ export const TriageResultPanel = ({
 
   // Dynamically organize facilities with clear categorization badges and all 4 facility types
   const dynamicFacilities = useMemo(() => {
-    let rawList = [...(effectiveRawFacs || [])];
-
-    // Guarantee: Ensure ALL facilities accepting bookings (or matching live search text) are included
     const allKnown = Array.isArray(liveFacilities) && liveFacilities.length > 0
       ? liveFacilities
       : (Array.isArray(facilitiesCacheData) ? facilitiesCacheData : []);
+
+    // Build lookup of live Firestore facilities so backend nearest_facilities inherit live id & acceptingAppointments
+    const liveByKey = new Map();
+    for (const lf of allKnown) {
+      if (lf.id) liveByKey.set(String(lf.id), lf);
+      if (lf.name) liveByKey.set(lf.name.toLowerCase().trim(), lf);
+    }
+
+    let rawList = (effectiveRawFacs || []).map((f) => {
+      const liveMatch =
+        (f.id && liveByKey.get(String(f.id))) ||
+        (f.name && liveByKey.get(f.name.toLowerCase().trim()));
+      return liveMatch ? { ...f, ...liveMatch, distance_km: f.distance_km ?? liveMatch.distance_km } : f;
+    });
+
+    // Guarantee: Ensure ALL facilities accepting bookings are included
     const liveQ = searchPincode.toLowerCase().trim();
     const isLiveTextFilter = Boolean(liveQ && searchedLocation?.pincode !== liveQ);
-    const acceptingAll = allKnown.filter(
-      (f) =>
-        isFacilityAccepting(f) ||
-        (isLiveTextFilter &&
-          ((f.name && f.name.toLowerCase().includes(liveQ)) ||
-            (f.district && f.district.toLowerCase().includes(liveQ)) ||
-            (f.address && f.address.toLowerCase().includes(liveQ)) ||
-            (f.pincode && String(f.pincode).toLowerCase().includes(liveQ))))
-    );
+    const acceptingAll = allKnown.filter((f) => isFacilityAccepting(f));
     const rawIds = new Set(rawList.flatMap((f) => [f.id, f.name, (f.name || "").toLowerCase().trim()]).filter(Boolean));
     for (const af of acceptingAll) {
       const afNameLower = (af.name || "").toLowerCase().trim();
@@ -1448,10 +1465,9 @@ export const TriageResultPanel = ({
       }
     }
 
-    // Show ONLY facilities that are currently Accepting bookings (unless typing a live search query)
+    // Show ONLY facilities that are currently Accepting bookings
     const acceptingFacs = orderedFacs.filter((f) => isFacilityAccepting(f));
-    const offlineMatchingFacs = isLiveTextFilter ? orderedFacs.filter((f) => !isFacilityAccepting(f)) : [];
-    orderedFacs = [...acceptingFacs, ...offlineMatchingFacs];
+    orderedFacs = acceptingFacs;
 
     const seenKeys = new Set();
     const dedupedFacs = [];
@@ -2281,6 +2297,7 @@ export const TriageResultPanel = ({
               callerIntake={callerIntake}
               callerHistory={callerHistory}
               externalTrigger={externalActionTrigger}
+              onExternalTriggerHandled={() => setExternalActionTrigger(null)}
               dynamicFacilities={dynamicFacilities}
               effectiveLoc={effectiveLoc}
               searchPincode={searchPincode}
@@ -2411,6 +2428,7 @@ export const TriageResultPanel = ({
           callerIntake={callerIntake}
           callerHistory={callerHistory}
           externalTrigger={externalActionTrigger}
+          onExternalTriggerHandled={() => setExternalActionTrigger(null)}
           dynamicFacilities={dynamicFacilities}
           effectiveLoc={effectiveLoc}
           searchPincode={searchPincode}

@@ -5,6 +5,7 @@ import { collection, addDoc, doc, updateDoc } from "firebase/firestore";
 import { usePopup } from "@/context/PopupContext";
 import { auth } from "@/lib/firebase";
 import { logUserActivity } from "@/lib/activityLogger";
+import { useStaffDirectory } from "@/lib/useStaffDirectory";
 import {
   evaluateScreeningRisk,
   generateNextScreeningSerial,
@@ -29,9 +30,11 @@ export default function TriageScreeningForm({
   onScreeningSaved,
 }) {
   const { toast } = usePopup();
+  const { staffMap } = useStaffDirectory();
 
   const [beneficiaryType, setBeneficiaryType] = useState("");
   const [answers, setAnswers] = useState({});
+  const [otherSymptoms, setOtherSymptoms] = useState("");
   const [consentObtained, setConsentObtained] = useState(true);
   const [activeDomainTab, setActiveDomainTab] = useState("all");
   const [submitting, setSubmitting] = useState(false);
@@ -145,7 +148,17 @@ export default function TriageScreeningForm({
       const evaluation = evaluateScreeningRisk(answers);
       const nowIso = new Date().toISOString();
       const agentEmail = (currentAgent?.email || auth?.currentUser?.email || "").toLowerCase().trim();
-      const agentName = currentAgent?.name || agentEmail || "Agent";
+      const agentPrefix = agentEmail.includes("@") ? agentEmail.split("@")[0] : agentEmail;
+      const rawCurrentName = (currentAgent?.displayName || currentAgent?.name || "").trim();
+      const resolvedFromMap =
+        (agentEmail && staffMap[agentEmail]) ||
+        (agentPrefix && staffMap[agentPrefix]) ||
+        (rawCurrentName && staffMap[rawCurrentName.toLowerCase()]);
+      const agentName =
+        resolvedFromMap ||
+        (rawCurrentName && !rawCurrentName.includes("@") ? rawCurrentName : "") ||
+        agentPrefix ||
+        "Agent";
 
       if (savedRecord?.id) {
         const updatePayload = {
@@ -158,6 +171,7 @@ export default function TriageScreeningForm({
           sex: cleanSex,
           consentObtained: true,
           answers,
+          otherSymptoms: otherSymptoms.trim(),
           ...evaluation,
           updatedAt: nowIso,
         };
@@ -187,6 +201,7 @@ export default function TriageScreeningForm({
           channel: "CCC Helpline",
           consentObtained: true,
           answers,
+          otherSymptoms: otherSymptoms.trim(),
           ...evaluation,
           careStatus: "screened",
           moRemarks: "",
@@ -367,6 +382,31 @@ export default function TriageScreeningForm({
           </div>
         );
       })}
+
+      {/* D. Any Other Symptoms */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+        <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+          <h3 className="text-xs font-bold text-slate-900">D. Any Other Symptoms</h3>
+          {otherSymptoms.trim() && (
+            <button
+              type="button"
+              onClick={() => setOtherSymptoms("")}
+              className="text-xs font-semibold px-2.5 py-1 rounded-lg border bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100 cursor-pointer transition"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        <div className="p-3.5">
+          <textarea
+            value={otherSymptoms}
+            onChange={(e) => setOtherSymptoms(e.target.value)}
+            rows={2}
+            placeholder="Type any other symptoms or notes reported by the beneficiary..."
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 resize-y"
+          />
+        </div>
+      </div>
 
       {/* Bottom Submit & Book Bar */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

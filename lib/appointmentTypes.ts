@@ -141,6 +141,23 @@ export function isPreventiveScreeningAppointment(data: any): boolean {
   );
 }
 
+export function hasAppointmentScreeningData(data: any): boolean {
+  if (!data) return false;
+  return Boolean(
+    isPreventiveScreeningAppointment(data) ||
+    data.hasScreeningSummary ||
+    data.screeningId ||
+    data.screeningData ||
+    data.intake?.hasScreeningSummary ||
+    data.intake?.screeningId ||
+    data.intake?.screeningData
+  );
+}
+
+export function isPureNonClinicalAppointment(data: any): boolean {
+  return isNonClinicalAppointment(data) && !hasAppointmentScreeningData(data);
+}
+
 export function isNonClinicalAppointment(data: any): boolean {
   if (!data) return false;
   const ct = String(data.callType || data.call_type || "").toLowerCase().trim();
@@ -252,8 +269,7 @@ export function getEffectiveAppointmentStage(app: any): EffectiveAppointmentStag
   const rawStatus = String(app.status || "").toLowerCase().trim();
   if (rawStatus === "cancelled") return "cancelled";
 
-  const isNonClin = isNonClinicalAppointment(app);
-  const isScreening = isPreventiveScreeningAppointment(app);
+  const isNonClinOnly = isPureNonClinicalAppointment(app);
 
   const hasDoctorConsulted = Boolean(
     app.doctorName ||
@@ -264,24 +280,13 @@ export function getEffectiveAppointmentStage(app: any): EffectiveAppointmentStag
     (app.prescriptions && Array.isArray(app.prescriptions) && app.prescriptions.length > 0)
   );
 
-  // 0. Preventive Screening appointments skip Registration Desk -> go directly to Doctor -> close directly by Doctor (skip Pharmacy)
-  if (isScreening) {
-    const isDone = Boolean(
-      rawStatus === "completed" ||
-      app.isCompleted ||
-      app.completedAt ||
-      hasDoctorConsulted
-    );
-    return isDone ? "completed" : "with_doctor";
-  }
-
   const hasDispensed = Boolean(
     app.dispensedAt ||
     app.dispensedBy
   );
 
-  // 1. Non-clinical appointments are handled and finalized at Reception upon check-in
-  if (isNonClin) {
+  // 1. Pure Non-clinical appointments (without preventive screening) are handled and finalized at Reception upon check-in
+  if (isNonClinOnly) {
     const hasReception = Boolean(
       rawStatus === "completed" ||
       rawStatus === "visited" ||

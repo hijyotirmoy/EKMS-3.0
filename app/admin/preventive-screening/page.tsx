@@ -14,6 +14,8 @@ import {
   updateDoc,
 } from "firebase/firestore";
 import { logUserActivity } from "@/lib/activityLogger";
+import { getBookingDb } from "@/lib/firebase";
+import { useStaffDirectory } from "@/lib/useStaffDirectory";
 import {
   ASSAM_DISTRICTS,
   CARE_COORDINATION_STATUSES,
@@ -43,6 +45,25 @@ import {
 export default function AdminPreventiveScreeningPage() {
   const { userProfile, isMasterAdmin, loading: authLoading, openLoginModal } = useAuth();
   const { toast, showConfirm } = usePopup();
+  const { staffMap } = useStaffDirectory();
+
+  const getScreenedByName = (rec: ScreeningRecord) => {
+    const email = (rec.screenedByEmail || "").toLowerCase().trim();
+    const emailPrefix = email.includes("@") ? email.split("@")[0] : email;
+    const rawName = (rec.screenedByName || "").trim();
+    const rawLower = rawName.toLowerCase();
+    const rawPrefix = rawLower.includes("@") ? rawLower.split("@")[0] : rawLower;
+
+    const mapped =
+      (email && staffMap[email]) ||
+      (emailPrefix && staffMap[emailPrefix]) ||
+      (rawLower && staffMap[rawLower]) ||
+      (rawPrefix && staffMap[rawPrefix]);
+    if (mapped) return mapped;
+
+    const fallback = rawName || email || "Agent";
+    return fallback.includes("@") ? fallback.split("@")[0] : fallback;
+  };
 
   const [records, setRecords] = useState<ScreeningRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,10 +88,41 @@ export default function AdminPreventiveScreeningPage() {
   const [editFacility, setEditFacility] = useState("");
   const [editRemarks, setEditRemarks] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [bookedScreeningIds, setBookedScreeningIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     document.title = "Manage Preventive Screening";
   }, []);
+
+  // Track which screeningIds have an active booked appointment (for S vs S+B column)
+  useEffect(() => {
+    if (!isMasterAdmin) return;
+    const bDb = getBookingDb();
+    if (!bDb) return;
+    const q = query(
+      collection(bDb, "dispensary_appointments"),
+      orderBy("createdAt", "desc"),
+      limit(500)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const ids = new Set<string>();
+        snap.forEach((d) => {
+          const data = d.data() as any;
+          if (data.status === "cancelled") return;
+          [data.screeningId, data.case_ref, data.caseRef].forEach((val) => {
+            if (val && String(val).trim()) {
+              ids.add(String(val).trim().toUpperCase());
+            }
+          });
+        });
+        setBookedScreeningIds(ids);
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [isMasterAdmin]);
 
   useEffect(() => {
     if (!isMasterAdmin) {
@@ -176,12 +228,14 @@ export default function AdminPreventiveScreeningPage() {
           r.phone?.includes(q) ||
           r.ipNumber?.includes(q) ||
           r.district?.toLowerCase().includes(q) ||
-          r.screenedByName?.toLowerCase().includes(q);
+          r.screenedByName?.toLowerCase().includes(q) ||
+          r.screenedByEmail?.toLowerCase().includes(q) ||
+          getScreenedByName(r).toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [records, dateFilter, customDate, todayDateStr, tomorrowDateStr, typeFilter, outcomeFilter, domainFilter, statusFilter, districtFilter, searchTerm]);
+  }, [records, dateFilter, customDate, todayDateStr, tomorrowDateStr, typeFilter, outcomeFilter, domainFilter, statusFilter, districtFilter, searchTerm, staffMap]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -364,7 +418,7 @@ export default function AdminPreventiveScreeningPage() {
       r.careStatus,
       r.referredFacility || "",
       r.moRemarks || "",
-      r.screenedByName,
+      getScreenedByName(r),
     ]);
     const csv = [headers.map(escapeCsv).join(","), ...rows.map((r) => r.map(escapeCsv).join(","))].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -648,6 +702,7 @@ export default function AdminPreventiveScreeningPage() {
                   <th className="py-3 px-3">Beneficiary</th>
                   <th className="py-3 px-3">District / Age / Sex</th>
                   <th className="py-3 px-3">Risk</th>
+                  <th className="py-3 px-3">Type</th>
                   <th className="py-3 px-3">Care Status</th>
                   <th className="py-3 px-3">Screened By</th>
                   <th className="py-3 px-3 text-right">Actions</th>
@@ -723,6 +778,30 @@ export default function AdminPreventiveScreeningPage() {
                         )}
                       </div>
                     </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      {(() => {
+                        const sid = (rec.screeningId || "").trim().toUpperCase();
+                        const isBooked = Boolean(
+                          (sid && bookedScreeningIds.has(sid)) ||
+                            (rec.referredFacility && rec.referredFacility.trim())
+                        );
+                        return isBooked ? (
+                          <span
+                            title="Screening + Booking"
+                            className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200"
+                          >
+                            S+B
+                          </span>
+                        ) : (
+                          <span
+                            title="Only Screening"
+                            className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200"
+                          >
+                            S
+                          </span>
+                        );
+                      })()}
+                    </td>
                     <td className="py-3 px-3">
                       <select
                         value={rec.careStatus || "screened"}
@@ -740,7 +819,7 @@ export default function AdminPreventiveScreeningPage() {
                     </td>
                     <td className="py-3 px-3 text-[11px] text-slate-600">
                       <div className="font-medium text-slate-800">
-                        {(rec.screenedByName || rec.screenedByEmail || "Agent").replace(/@.*$/, "")}
+                        {getScreenedByName(rec)}
                       </div>
                       <div className="text-[10px] text-slate-400">{rec.channel}</div>
                     </td>

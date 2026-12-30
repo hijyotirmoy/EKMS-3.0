@@ -20,6 +20,7 @@ import {
   isDispensaryMatch,
   PrescriptionItem,
   isNonClinicalAppointment,
+  isPureNonClinicalAppointment,
   isPreventiveScreeningAppointment,
   formatStaffTimestamp,
   CONSULTATION_TYPES,
@@ -186,8 +187,8 @@ export default function DoctorDeskPage() {
   // Filter by Test Mode, dispensary and date
   const scopedList = useMemo(() => {
     return appointments.filter((app) => {
-      // Non-clinical bookings are handled solely at Reception and never routed to Doctor
-      if (isNonClinicalAppointment(app)) return false;
+      // Pure non-clinical bookings (without preventive screening) are handled solely at Reception and never routed to Doctor
+      if (isPureNonClinicalAppointment(app)) return false;
 
       if (isTestAccount && !isTestDispensaryName(app.dispensaryName || (app as any).facilityName)) {
         return false;
@@ -354,9 +355,8 @@ export default function DoctorDeskPage() {
         user?.displayName?.trim() ||
         "Medical Officer";
 
-      const isScreening = isPreventiveScreeningAppointment(activePatient);
       const updatePayload: Record<string, any> = {
-        status: isScreening ? "completed" : "pharmacy_queue",
+        status: "pharmacy_queue",
         doctorConsultedAt: now,
         doctorName: docDoctorName,
         doctorEmail: user?.email || "doctor@esic.gov.in",
@@ -366,10 +366,6 @@ export default function DoctorDeskPage() {
         doctorNotes: doctorNotes.trim(),
         updatedAt: now,
       };
-      if (isScreening) {
-        updatePayload.isCompleted = true;
-        updatePayload.completedAt = now;
-      }
 
       const activeDb = getBookingDb() || bookingDb;
       const docRef = doc(activeDb, "dispensary_appointments", activePatient.id);
@@ -452,31 +448,23 @@ export default function DoctorDeskPage() {
         }
       }
 
-      // Real-time notification delivered to the Pharmacist of that dispensary (clinical only, screening skips pharmacy)
-      if (!isScreening) {
-        createDispensaryNotification({
-          targetDispensary: activePatient.dispensaryName || staffDispensary,
-          targetDispensaryRole: "Pharmacist",
-          title: "Prescription Sent to Pharmacy",
-          message: `${docDoctorName} (${consultationType}) completed consultation for ${activePatient.ipName} (${activePatient.tokenNo}) with ${cleanPrescriptions.length} prescribed item(s). Ready for dispensation.`,
-          link: "/dispensary/pharmacy",
-          tokenNo: activePatient.tokenNo,
-        }).catch((e) => console.warn("Pharmacist notification dispatch warning:", e));
-      }
+      // Real-time notification delivered to the Pharmacist of that dispensary
+      createDispensaryNotification({
+        targetDispensary: activePatient.dispensaryName || staffDispensary,
+        targetDispensaryRole: "Pharmacist",
+        title: "Prescription Sent to Pharmacy",
+        message: `${docDoctorName} (${consultationType}) completed consultation for ${activePatient.ipName} (${activePatient.tokenNo}) with ${cleanPrescriptions.length} prescribed item(s). Ready for dispensation.`,
+        link: "/dispensary/pharmacy",
+        tokenNo: activePatient.tokenNo,
+      }).catch((e) => console.warn("Pharmacist notification dispatch warning:", e));
 
       logUserActivity(user?.email, {
-        desc: isScreening
-          ? `Doctor Consultation Completed (MO Reviewed): ${activePatient.ipName} (Token No: ${activePatient.tokenNo}), Consultation Type: ${consultationType}`
-          : `Doctor Consultation Completed: ${activePatient.ipName} (Token No: ${activePatient.tokenNo}), Consultation Type: ${consultationType}, sent to Pharmacy queue`,
+        desc: `Doctor Consultation Completed: ${activePatient.ipName} (Token No: ${activePatient.tokenNo}), Consultation Type: ${consultationType}, sent to Pharmacy queue`,
         type: "appointment",
         extraData: { tokenNo: activePatient.tokenNo, action: "doctor_status" },
       });
 
-      toast.success(
-        isScreening
-          ? "Consultation recorded and screening marked MO Reviewed."
-          : "Consultation recorded and forwarded to Pharmacy."
-      );
+      toast.success("Consultation recorded and forwarded to Pharmacy.");
       setConsultModalOpen(false);
       setActivePatient(null);
       setConsultationType("");

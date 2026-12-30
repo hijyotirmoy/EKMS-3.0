@@ -8,6 +8,7 @@ import {
   ScreeningRecord,
   evaluateScreeningRisk,
 } from "@/lib/preventiveScreening";
+import { useStaffDirectory } from "@/lib/useStaffDirectory";
 import {
   X,
   CheckCircle2,
@@ -66,6 +67,7 @@ export default function ScreeningAnswerSheetModal({
   allowEditAnswers = false,
   onSaveAnswers,
 }: Props) {
+  const { staffMap } = useStaffDirectory();
   const [isEditingAnswers, setIsEditingAnswers] = useState(false);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, ScreeningAnswerValue>>({});
   const [saving, setSaving] = useState(false);
@@ -164,7 +166,21 @@ export default function ScreeningAnswerSheetModal({
                 {new Date(record.timestamp || Date.now()).toLocaleString("en-IN")} •{" "}
                 {record.channel} • Screened by{" "}
                 <span className="font-semibold text-slate-700">
-                  {(record.screenedByName || record.screenedByEmail || "Agent").replace(/@.*$/, "")}
+                  {(() => {
+                    const email = (record.screenedByEmail || "").toLowerCase().trim();
+                    const emailPrefix = email.includes("@") ? email.split("@")[0] : email;
+                    const rawName = (record.screenedByName || "").trim();
+                    const rawLower = rawName.toLowerCase();
+                    const rawPrefix = rawLower.includes("@") ? rawLower.split("@")[0] : rawLower;
+                    const mapped =
+                      (email && staffMap[email]) ||
+                      (emailPrefix && staffMap[emailPrefix]) ||
+                      (rawLower && staffMap[rawLower]) ||
+                      (rawPrefix && staffMap[rawPrefix]);
+                    if (mapped) return mapped;
+                    const fallback = rawName || email || "Agent";
+                    return fallback.includes("@") ? fallback.split("@")[0] : fallback;
+                  })()}
                 </span>
               </p>
             </div>
@@ -297,6 +313,13 @@ export default function ScreeningAnswerSheetModal({
                     : "Low Risk"}
                 </span>
               </li>
+
+              {record.otherSymptoms && String(record.otherSymptoms).trim() && (
+                <li className="flex items-baseline gap-2">
+                  <span className="font-bold text-slate-800 shrink-0">• Other Symptoms:</span>
+                  <span className="font-semibold text-slate-700">{record.otherSymptoms}</span>
+                </li>
+              )}
             </ul>
           </div>
 
@@ -398,6 +421,17 @@ export default function ScreeningAnswerSheetModal({
                 </div>
               );
             })}
+
+            {record.otherSymptoms && String(record.otherSymptoms).trim() && (
+              <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+                  <h4 className="text-xs font-bold text-slate-900">D. Any Other Symptoms</h4>
+                </div>
+                <div className="p-3.5 text-xs text-slate-700 whitespace-pre-wrap">
+                  {record.otherSymptoms}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

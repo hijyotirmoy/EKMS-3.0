@@ -257,6 +257,13 @@ export default function ScreeningSummaryBlock({
                   : "Low Risk"}
               </span>
             </li>
+
+            {sd.otherSymptoms && String(sd.otherSymptoms).trim() && (
+              <li className="flex items-baseline gap-2">
+                <span className="font-bold text-slate-800 shrink-0">• Other Symptoms:</span>
+                <span className="font-semibold text-slate-700">{sd.otherSymptoms}</span>
+              </li>
+            )}
           </ul>
 
           {/* Full Question-by-Question Answers */}
@@ -302,6 +309,17 @@ export default function ScreeningSummaryBlock({
                   </div>
                 );
               })}
+
+              {sd.otherSymptoms && String(sd.otherSymptoms).trim() && (
+                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                  <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200">
+                    <h5 className="text-xs font-bold text-slate-900">D. Any Other Symptoms</h5>
+                  </div>
+                  <div className="p-3 text-xs text-slate-700 whitespace-pre-wrap">
+                    {sd.otherSymptoms}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

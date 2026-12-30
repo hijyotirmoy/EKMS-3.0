@@ -15,7 +15,7 @@ import {
 import { db, bookingDb, getBookingDb, getOldBookingDb } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
-import { AppointmentRecord, isDispensaryMatch, isNonClinicalAppointment, isPreventiveScreeningAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
+import { AppointmentRecord, isDispensaryMatch, isNonClinicalAppointment, isPureNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
 import { logUserActivity } from "@/lib/activityLogger";
 import { syncAppointmentUpdateToSheet } from "@/lib/googleSheetsSync";
 import {
@@ -151,8 +151,8 @@ export default function PharmacyDeskPage() {
   // Filter by Test Mode, dispensary and date
   const scopedList = useMemo(() => {
     return appointments.filter((apt) => {
-      // Non-clinical (closed at Registration) and Preventive Screening (closed at Doctor) never route to Pharmacy
-      if (isNonClinicalAppointment(apt) || isPreventiveScreeningAppointment(apt)) return false;
+      // Pure non-clinical (without preventive screening, closed at Registration) never route to Pharmacy
+      if (isPureNonClinicalAppointment(apt)) return false;
 
       if (isTestAccount && !isTestDispensaryName(apt.dispensaryName || (apt as any).facilityName)) {
         return false;

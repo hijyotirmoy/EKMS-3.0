@@ -614,6 +614,7 @@ export function CaseHandoverForwarding({
   onAppointmentBooked,
   onAppointmentCancelled,
   externalTrigger = null,
+  onExternalTriggerHandled = null,
   dynamicFacilities = null,
   effectiveLoc = null,
   searchPincode = "",
@@ -2333,8 +2334,13 @@ ${historySection}`;
   // Handle external trigger from facility cards or large map view
   useEffect(() => {
     if (!externalTrigger || !externalTrigger.facility || !externalTrigger.timestamp) return;
+    if (Date.now() - externalTrigger.timestamp > 5000) {
+      onExternalTriggerHandled?.();
+      return;
+    }
     if (lastHandledTriggerRef.current === externalTrigger.timestamp) return;
     lastHandledTriggerRef.current = externalTrigger.timestamp;
+    onExternalTriggerHandled?.();
 
     const { type, facility } = externalTrigger;
     if (facility) {
@@ -2719,6 +2725,7 @@ ${historySection}`;
         tokenNo: unifiedReferenceNo,
         referenceNo: unifiedReferenceNo,
         facilityName: resolvedFacilityName,
+        dispensaryName: resolvedFacilityName,
         facilityTeamId: selectedTeam.id,
         facilityShortName: resolvedFacilityName || selectedTeam.shortName,
         facilityDistanceKm: selectedFacility?.distance_km ?? null,
@@ -2736,7 +2743,12 @@ ${historySection}`;
         date: apptDate,
         timeSlot: activeSlotToBook,
         appointmentType: apptType || (finalIsNonClinical ? "Non-Clinical Visit" : "Regular OPD Consultation"),
-        callType: finalIsNonClinical ? "non_clinical" : "clinical",
+        callType: (result?.isPreventiveScreening || callerIntake?.isPreventiveScreening)
+          ? "preventive_screening"
+          : finalIsNonClinical
+            ? "non_clinical"
+            : "clinical",
+        isPreventiveScreening: Boolean(result?.isPreventiveScreening || callerIntake?.isPreventiveScreening),
         enquiryType: finalIsNonClinical ? enquiryType : null,
         chiefIssue: finalIsNonClinical ? chiefIssue : null,
         remarks: finalIsNonClinical ? remarks : null,
@@ -2808,7 +2820,7 @@ ${historySection}`;
         caseId: primaryTarget || caseRef || "",
         _skipSheetWebhook: true,
         isPreventiveScreening: isScreeningBooking,
-        skipRegistrationAndPharmacy: isScreeningBooking,
+        skipRegistrationAndPharmacy: false,
         hasScreeningSummary: Boolean(
           result?.screeningData || callerIntake?.screeningData || result?.screeningId || callerIntake?.screeningId
         ),
@@ -2854,11 +2866,9 @@ ${historySection}`;
             ? `[${enquiryType}] ${chiefIssue}`
             : resolvedChiefComplaint,
         notes: newBooking.agentNotes || "",
-        status: isScreeningBooking
-          ? "with_doctor"
-          : (bookedAppointment?.status && bookedAppointment.status !== "scheduled")
-            ? bookedAppointment.status
-            : "scheduled",
+        status: (bookedAppointment?.status && bookedAppointment.status !== "scheduled")
+          ? bookedAppointment.status
+          : "scheduled",
         doctor: apptDoctor || bookedAppointment?.doctor || null,
         doctorName: bookedAppointment?.doctorName || null,
         prescribedBy: bookedAppointment?.prescribedBy || null,

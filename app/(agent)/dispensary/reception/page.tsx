@@ -15,7 +15,7 @@ import {
 import { bookingDb, getBookingDb, getOldBookingDb, db } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { usePopup } from "@/context/PopupContext";
-import { AppointmentRecord, isDispensaryMatch, AppointmentVitals, isNonClinicalAppointment, isPreventiveScreeningAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
+import { AppointmentRecord, isDispensaryMatch, AppointmentVitals, isNonClinicalAppointment, isPureNonClinicalAppointment, formatStaffTimestamp, getEffectiveAppointmentStage, isTestDispensaryName } from "@/lib/appointmentTypes";
 import { logUserActivity } from "@/lib/activityLogger";
 import { createDispensaryNotification } from "@/lib/notificationService";
 import { syncAppointmentUpdateToSheet } from "@/lib/googleSheetsSync";
@@ -168,10 +168,9 @@ export default function ReceptionDeskPage() {
   }, [appointments, isTestAccount, isDispensaryStaff, staffDispensary, userProfile?.dispensaryId, selectedDate]);
 
   // Filtered by search & queue tab
-  // Arrival Queue: strictly appointments pending arrival & reception check-in (exclude Preventive Screening which goes directly to Doctor)
+  // Arrival Queue: appointments pending arrival & reception check-in
   const queuePatients = useMemo(() => {
     return scopedList.filter((a) => {
-      if (isPreventiveScreeningAppointment(a)) return false;
       const stage = getEffectiveAppointmentStage(a);
       const isAlreadyCheckedInOrDone = Boolean(
         stage !== "scheduled" ||
@@ -193,7 +192,6 @@ export default function ReceptionDeskPage() {
   // Checked-In: appointments that have completed reception check-in and forwarded to doctor / pharmacist / completed
   const checkedInPatients = useMemo(() => {
     return scopedList.filter((a) => {
-      if (isPreventiveScreeningAppointment(a)) return false;
       const stage = getEffectiveAppointmentStage(a);
       return stage === "with_doctor" || stage === "with_pharmacist" || stage === "completed";
     });
@@ -285,7 +283,7 @@ export default function ReceptionDeskPage() {
     setSubmitting(true);
 
     try {
-      const isNonClin = isNonClinicalAppointment(activePatient);
+      const isNonClin = isPureNonClinicalAppointment(activePatient);
       const now = Date.now();
       const staffName =
         userProfile?.displayName?.trim() ||
@@ -820,13 +818,13 @@ export default function ReceptionDeskPage() {
                         <button
                           onClick={() => handleOpenCheckIn(app)}
                           className={`flex items-center gap-1.5 px-4 py-2 font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer active:scale-95 ${
-                            isNonClinicalAppointment(app)
+                            isPureNonClinicalAppointment(app)
                               ? "bg-amber-600 hover:bg-amber-700 text-white"
                               : "bg-blue-600 hover:bg-blue-700 text-white"
                           }`}
                         >
                           <UserCheck className="w-4 h-4" />
-                          <span>{isNonClinicalAppointment(app) ? "Check In & Complete Visit" : "Check In Patient"}</span>
+                          <span>{isPureNonClinicalAppointment(app) ? "Check In & Complete Visit" : "Check In Patient"}</span>
                         </button>
                       ) : (
                         <button
@@ -855,7 +853,7 @@ export default function ReceptionDeskPage() {
               <div className="flex items-center gap-2">
                 <div
                   className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                    isNonClinicalAppointment(activePatient)
+                    isPureNonClinicalAppointment(activePatient)
                       ? "bg-amber-50 text-amber-600"
                       : "bg-blue-50 text-blue-600"
                   }`}
@@ -864,12 +862,12 @@ export default function ReceptionDeskPage() {
                 </div>
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">
-                    {isNonClinicalAppointment(activePatient)
+                    {isPureNonClinicalAppointment(activePatient)
                       ? "Non-Clinical Visit Check-In & Finalize"
                       : "Reception Check-In"}
                   </h4>
                   <p className="text-[11px] text-slate-500">
-                    {isNonClinicalAppointment(activePatient)
+                    {isPureNonClinicalAppointment(activePatient)
                       ? "Non-clinical visit will be finalized and marked completed at Reception (will not go to Doctor or Pharmacy)."
                       : "Verify arriving patient and queue for Doctor."}
                   </p>
@@ -923,7 +921,7 @@ export default function ReceptionDeskPage() {
                   type="submit"
                   disabled={submitting}
                   className={`px-5 py-2 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer ${
-                    isNonClinicalAppointment(activePatient)
+                    isPureNonClinicalAppointment(activePatient)
                       ? "bg-amber-600 hover:bg-amber-700"
                       : "bg-blue-600 hover:bg-blue-700"
                   }`}
@@ -931,10 +929,10 @@ export default function ReceptionDeskPage() {
                   <UserCheck className="w-3.5 h-3.5" />
                   <span>
                     {submitting
-                      ? isNonClinicalAppointment(activePatient)
+                      ? isPureNonClinicalAppointment(activePatient)
                         ? "Completing Visit..."
                         : "Checking In..."
-                      : isNonClinicalAppointment(activePatient)
+                      : isPureNonClinicalAppointment(activePatient)
                       ? "Check In & Complete Visit"
                       : "Check In & Send to Doctor"}
                   </span>
